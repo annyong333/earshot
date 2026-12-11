@@ -1,0 +1,31 @@
+"""Draw a MusicXML score as an HTML page of sheet music, using Verovio."""
+from __future__ import annotations
+
+import html as html_lib
+from pathlib import Path
+
+import verovio
+
+
+def render_svg_pages(musicxml: Path, page_width: int = 2100) -> list[str]:
+    tk = verovio.toolkit()
+    tk.setOptions({"pageWidth": page_width, "pageHeight": 2970, "scale": 40,
+                   "adjustPageHeight": True, "footer": "none", "header": "none",
+                   "breaks": "auto"})
+    if not tk.loadFile(str(musicxml)):
+        raise RuntimeError(f"Verovio could not read {musicxml}")
+    return [tk.renderToSVG(i + 1) for i in range(tk.getPageCount())]
+
+
+def render_html(musicxml: Path, out: Path, title: str) -> Path:
+    pages = render_svg_pages(musicxml)
+    body = "\n".join(f'<div class="page">{svg}</div>' for svg in pages)
+    out.write_text(f"""<!doctype html>
+<html><head><meta charset="utf-8"><title>{html_lib.escape(title)}</title>
+<style>
+  body {{ margin: 0; font-family: system-ui; }}
+  .page {{ background: #fff; max-width: 1000px; margin: 0 auto 16px; padding: 16px; border-radius: 8px;
+           box-shadow: 0 1px 4px rgba(0,0,0,.15); }}
+  .page svg {{ width: 100%; height: auto; }}
+</style></head><body>{body}</body></html>""", encoding="utf-8")
+    return out

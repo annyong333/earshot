@@ -4,12 +4,20 @@ version = "0.1.0"
 description = "Add your description here"
 requires-python = ">=3.11"
 dependencies = [
+    "beat-this",
     "demucs>=4.0.1",
     "deno>=2.9.9",
     "imageio-ffmpeg>=0.8.2",
+    "music21>=10.5.2",
     "numpy>=2.4.6",
+    "piano-transcription-inference>=0.0.6",
+    "pretty-midi>=0.2.11.post0",
     "soundfile>=0.14.0",
     "torch-directml>=0.2.5.dev240914",
     "torchaudio==2.4.1",
+    "verovio>=6.4.1",
     "yt-dlp[default]>=2026.12.6",
 ]
+
+[tool.uv.sources]
+beat-this = { git = "https://github.com/CPJKU/beat_this" }
