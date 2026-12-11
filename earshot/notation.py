@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
+from pathlib import Path
 
 import numpy as np
 from music21 import (chord, clef, key, layout, meter, metadata, note, stream,
@@ -229,8 +230,33 @@ def detect_key(notes: list[Note]) -> key.Key:
     return key.Key(name if mode == "major" else name.lower(), mode)
 
 
+def beats_to_time(pos: float, beats: np.ndarray) -> float:
+    """Inverse of time_to_beats: a (fractional) beat number back to seconds."""
+    i = int(np.clip(np.floor(pos), 0, len(beats) - 2))
+    return float(beats[i] + (pos - i) * (beats[i + 1] - beats[i]))
+
+
+def write_performance_midi(placed: list[Placed], grid: tuple[np.ndarray, int],
+                           out: Path) -> Path:
+    """MIDI of the written (snapped) notes, timed to the performance's beats."""
+    import pretty_midi
+
+    beats, first = grid
+    pm = pretty_midi.PrettyMIDI()
+    piano = pretty_midi.Instrument(program=0, name="Piano")
+    for p in placed:
+        start = beats_to_time(p.start + first, beats)
+        end = beats_to_time(p.end + first, beats)
+        piano.notes.append(pretty_midi.Note(p.velocity, p.pitch, start, max(end, start + 0.05)))
+    pm.instruments.append(piano)
+    pm.write(str(out))
+    return out
+
+
 def build_score(notes: list[Note], beats: np.ndarray, title: str,
-                bpm: float | None = None) -> stream.Score:
+                bpm: float | None = None
+                ) -> tuple[stream.Score, list[Placed], tuple[np.ndarray, int]]:
+    """Returns the score, the snapped notes, and (beat grid, first downbeat index)."""
     notes = drop_ghost_notes(notes)
     beats = clean_beats(beats)
     per_bar, first = choose_meter(notes, beats)
@@ -262,4 +288,4 @@ def build_score(notes: list[Note], beats: np.ndarray, title: str,
     score = score.makeNotation()
     print(f"Score: {per_bar}/4, key {k}, ~{round(bpm)} BPM, "
           f"{len(right)} right-hand and {len(left)} left-hand notes")
-    return score
+    return score, placed, (beats, first)

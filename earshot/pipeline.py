@@ -7,9 +7,10 @@ from pathlib import Path
 
 import numpy as np
 
-from earshot.beats import track_beats
+from earshot.audio import midi_to_wav_array, to_mp3
+from earshot.beats import steady_beats, track_beats
 from earshot.download import fetch_audio
-from earshot.notation import build_score
+from earshot.notation import build_score, write_performance_midi
 from earshot.piano import Note, transcribe_piano
 from earshot.render import render_html
 from earshot.separate import separate
@@ -44,11 +45,15 @@ def piano_score(source: str, title: str | None = None) -> Path:
         beats_file.write_text(json.dumps({"beats": beats.tolist(),
                                           "downbeats": downbeats.tolist()}))
 
-    score = build_score(notes, beats, title)
+    beats = steady_beats(beats, stem)
+    score, placed, grid = build_score(notes, beats, title)
     xml = Path(score.write("musicxml", fp=str(song_dir / "piano.musicxml")))
-    score.write("midi", fp=str(song_dir / "piano.mid"))
+    # MIDI and MP3 play the written notes, but timed to the real performance's
+    # beats, so they line up with the original recording.
+    midi = write_performance_midi(placed, grid, song_dir / "piano.mid")
+    to_mp3(midi_to_wav_array(midi), song_dir / "piano.mp3")
     html = render_html(xml, song_dir / "piano.html", title)
-    print(f"Wrote {xml}, {song_dir / 'piano.mid'} and {html}")
+    print(f"Wrote {xml}, {midi}, piano.mp3 and {html}")
     return html
 
 
