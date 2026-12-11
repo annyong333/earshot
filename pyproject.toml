@@ -13,6 +13,7 @@ dependencies = [
     "piano-transcription-inference>=0.0.6",
     "pretty-midi>=0.2.11.post0",
     "soundfile>=0.14.0",
+    "tinysoundfont>=0.3.7",
     "torch-directml>=0.2.5.dev240914",
     "torchaudio==2.4.1",
     "verovio>=6.4.1",
