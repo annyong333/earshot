@@ -23,6 +23,7 @@ from demucs.htdemucs import HTDemucs  # noqa: E402
 from demucs.pretrained import get_model  # noqa: E402
 
 MODEL_NAME = "htdemucs_6s"  # stems: drums, bass, other, vocals, guitar, piano
+VOCAL_MODEL_NAME = "htdemucs_ft"  # bag of 4 specialists; we use the vocal one
 
 
 def _patch_for_directml() -> None:
@@ -58,36 +59,51 @@ def pick_device():
     return torch.device("cpu")
 
 
-def separate(wav_path: Path, out_dir: Path, device=None) -> dict[str, Path]:
-    """Split `wav_path` into stems; returns {stem name: wav path}."""
-    device = device if device is not None else pick_device()
-    model = get_model(MODEL_NAME)
-    model.eval()
+def _run(model, mix: torch.Tensor, device) -> torch.Tensor:
+    """Apply a Demucs model to a (channels, samples) mix; returns (stems, ch, samples)."""
+    ref = mix.mean(0)  # normalise like the Demucs command line does
+    mean, std = ref.mean(), ref.std() + 1e-8
+    with torch.no_grad():
+        out = apply_model(model, ((mix - mean) / std)[None], device=device,
+                          split=True, shifts=0, overlap=0.25, progress=False)[0]
+    return (out * std + mean).cpu()
 
+
+def separate(wav_path: Path, out_dir: Path, device=None) -> dict[str, Path]:
+    """Split `wav_path` into stems; returns {stem name: wav path}.
+
+    Two steps, because the 6-instrument model lets a lot of singing leak into
+    the piano (and guitar) stems:
+    1. Remove the vocals with the vocal specialist from the fine-tuned Demucs
+       bag (htdemucs_ft), which is much cleaner (about 20 dB less leakage).
+    2. Split the remaining instrumental into instruments with htdemucs_6s.
+    """
+    device = device if device is not None else pick_device()
     audio, sr = sf.read(str(wav_path), dtype="float32", always_2d=True)
     if audio.shape[1] == 1:
         audio = np.repeat(audio, 2, axis=1)
     mix = torch.from_numpy(audio.T.copy())
-    if sr != model.samplerate:
-        mix = torchaudio.functional.resample(mix, sr, model.samplerate)
-        sr = model.samplerate
-    # Normalise like the Demucs command line does.
-    ref = mix.mean(0)
-    mean, std = ref.mean(), ref.std() + 1e-8
-    mix = (mix - mean) / std
+    if sr != 44100:
+        mix = torchaudio.functional.resample(mix, sr, 44100)
+        sr = 44100
 
     start = time.time()
-    with torch.no_grad():
-        stems = apply_model(model, mix[None], device=device, split=True, shifts=0,
-                            overlap=0.25, progress=False)[0]
-    stems = stems * std + mean
+    bag = get_model(VOCAL_MODEL_NAME)
+    vocal_model = bag.models[bag.sources.index("vocals")].eval()
+    vocals = _run(vocal_model, mix, device)[vocal_model.sources.index("vocals")]
+    instrumental = mix - vocals
+
+    model = get_model(MODEL_NAME).eval()
+    stems = dict(zip(model.sources, _run(model, instrumental, device)))
+    stems["vocals"] = vocals
+    stems["instrumental"] = instrumental
     print(f"Separated in {time.time() - start:.1f} s on {device}")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = {}
-    for name, stem in zip(model.sources, stems):
+    for name, stem in stems.items():
         p = out_dir / f"{name}.wav"
-        sf.write(str(p), stem.cpu().numpy().T, sr)
+        sf.write(str(p), stem.numpy().T, sr)
         paths[name] = p
     return paths
 
