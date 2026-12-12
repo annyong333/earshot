@@ -19,8 +19,9 @@ def _ordinal(n: int) -> str:
 
 def _marks(n: TabNote) -> str:
     """Technique marks drawn with a tab number: h, p, / or \\, then a bend
-    (b½ = half step, b1 = whole step) and ~ for vibrato."""
-    bend = "" if not n.bend else "b½" if n.bend == 0.5 else f"b{n.bend:g}"
+    (b¼ quarter step, b½ half step, b1 whole step) and ~ for vibrato.
+    n.bend is in semitones; a step is two semitones."""
+    bend = "" if not n.bend else {0.5: "b¼", 1: "b½"}.get(n.bend, f"b{n.bend / 2:g}")
     return n.technique + bend + ("~" if n.vibrato else "")
 
 
