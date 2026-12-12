@@ -81,7 +81,7 @@ TEMPLATE = r"""<!doctype html>
             letter-spacing: .05em; }
   canvas { display: block; width: 100%; }
   #neck { height: 150px; background: var(--panel); }
-  #tab { height: 200px; background: var(--bg); cursor: pointer; }
+  #tab { height: 220px; background: var(--bg); cursor: pointer; }
   .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
               padding: 10px 16px; background: var(--panel); border-top: 1px solid var(--line); }
   button { background: #2a2e34; color: var(--text); border: 1px solid var(--line);
@@ -124,6 +124,7 @@ TEMPLATE = r"""<!doctype html>
   <button id="back">⟲ 5 s</button>
   <span class="speed-label">Speed</span>
   <button data-rate="0.5">50%</button><button data-rate="0.75">75%</button><button data-rate="1" class="on">100%</button>
+  <span class="speed-label">Zoom</span><button id="zoomOut">−</button><button id="zoomIn">+</button>
   <span id="time">0:00 / 0:00</span>
 </div>
 <script>
@@ -232,7 +233,15 @@ function fingerFor(t, s, f) {
 }
 
 // ---------- tab ----------
-const PPS = 120;   // pixels per second
+// Zoom (pixels per second): start wide enough that quick runs on one string
+// do not overlap, then let the viewer zoom with the - / + buttons.
+let PPS = (() => {
+  const last = {}, gaps = [];
+  for (const n of D.notes) { if (last[n[2]] !== undefined) gaps.push(n[0] - last[n[2]]); last[n[2]] = n[0]; }
+  gaps.sort((a, b) => a - b);
+  const quick = gaps.length ? Math.max(gaps[Math.floor(gaps.length * 0.1)], 0.05) : 0.3;
+  return Math.min(320, Math.max(110, 34 / quick));
+})();
 function noteIndexAt(t) {
   let lo = 0, hi = D.notes.length;
   while (lo < hi) { const m = (lo + hi) >> 1; if (D.notes[m][0] < t) lo = m + 1; else hi = m; }
@@ -245,7 +254,7 @@ function* visibleNotes(a, b) {
 let tabGeom = null;
 function drawTab(t) {
   const { ctx, w, h } = setupCanvas(document.getElementById("tab"));
-  const head = Math.round(w * 0.28), top = 44, gap = (h - top - 18) / 5;
+  const head = Math.round(w * 0.28), top = 58, gap = (h - top - 16) / 5;
   const sy = s => top + gap * (s - 1), tx = x => head + (x - t) * PPS;
   tabGeom = { head };
   ctx.fillStyle = C.bg; ctx.fillRect(0, 0, w, h);
@@ -321,6 +330,8 @@ document.getElementById("tab").addEventListener("click", e => {
   const r = e.currentTarget.getBoundingClientRect();
   video.currentTime = Math.max(0, video.currentTime + (e.clientX - r.left - tabGeom.head) / PPS);
 });
+document.getElementById("zoomIn").onclick = () => PPS = Math.min(600, PPS * 1.3);
+document.getElementById("zoomOut").onclick = () => PPS = Math.max(50, PPS / 1.3);
 document.addEventListener("keydown", e => { if (e.code === "Space") { e.preventDefault(); playBtn.click(); } });
 
 function frame() {
