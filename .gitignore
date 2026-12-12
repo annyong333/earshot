@@ -14,3 +14,11 @@ __pycache__/
 *.wav
 *.mp3
 models/
+
+# server
+server/node_modules/
+server/.env*.local
+server/.vercel/
+# iOS (the project is generated from ios/project.yml)
+ios/*.xcodeproj/
+ios/build/

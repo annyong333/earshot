@@ -1,0 +1,120 @@
+name: iOS TestFlight upload
+
+# Builds the Earshot iPhone app, signs it, and uploads it to TestFlight.
+# One-time setup: ios/tools/apple_setup.py (run on the PC) makes the profile and stores these secrets.
+# Run manually from the Actions tab (or `gh workflow run testflight.yml`) once these repository secrets exist:
+#   APPLE_TEAM_ID          10-character Team ID from developer.apple.com → Membership
+#   ASC_KEY_ID             App Store Connect API key ID
+#   ASC_ISSUER_ID          App Store Connect API issuer ID
+#   ASC_KEY_P8_BASE64      the downloaded AuthKey_XXXX.p8 file, base64-encoded
+#   IOS_DIST_P12_B64, IOS_DIST_P12_PASSWORD, IOS_PROFILE_APP_B64
+#                          App Store signing certificate and profile (renew yearly)
+on:
+  workflow_dispatch:
+
+jobs:
+  upload:
+    runs-on: macos-15-intel   # the Apple-silicon Mac pool kept running out of capacity
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the secrets are there
+        env:
+          A: ${{ secrets.ASC_KEY_ID }}
+          B: ${{ secrets.ASC_ISSUER_ID }}
+          C: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          D: ${{ secrets.APPLE_TEAM_ID }}
+          E: ${{ secrets.IOS_DIST_P12_B64 }}
+          F: ${{ secrets.IOS_PROFILE_APP_B64 }}
+        run: |
+          missing=""
+          [ -z "$A" ] && missing="$missing ASC_KEY_ID"
+          [ -z "$B" ] && missing="$missing ASC_ISSUER_ID"
+          [ -z "$C" ] && missing="$missing ASC_KEY_P8_BASE64"
+          [ -z "$D" ] && missing="$missing APPLE_TEAM_ID"
+          [ -z "$E" ] && missing="$missing IOS_DIST_P12_B64"
+          [ -z "$F" ] && missing="$missing IOS_PROFILE_APP_B64"
+          if [ -n "$missing" ]; then echo "::error::Missing repository secrets:$missing"; exit 1; fi
+
+      # Apple only accepts uploads built with the newest Xcode; pick the newest one installed on the runner.
+      - name: Use the newest Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          XC=$(ls -d /Applications/Xcode_*.app | grep -v -i beta | sort -V | tail -1)
+          sudo xcode-select -s "$XC/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Write API key
+        env:
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys"
+          echo "$ASC_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/keys/AuthKey.p8"
+
+      - name: Install signing certificate and profiles
+        env:
+          P12_B64: ${{ secrets.IOS_DIST_P12_B64 }}
+          P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+          PROFILE_APP_B64: ${{ secrets.IOS_PROFILE_APP_B64 }}
+        run: |
+          KC="$RUNNER_TEMP/signing.keychain-db"
+          KC_PW="$(uuidgen)"
+          echo "$P12_B64" | base64 --decode > "$RUNNER_TEMP/keys/dist.p12"
+          security create-keychain -p "$KC_PW" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KC_PW" "$KC"
+          security import "$RUNNER_TEMP/keys/dist.p12" -k "$KC" -P "$P12_PASSWORD" -A -t cert -f pkcs12
+          security set-key-partition-list -S apple-tool:,apple: -k "$KC_PW" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$KC"
+          PROFILES="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$PROFILES"
+          echo "$PROFILE_APP_B64" | base64 --decode > "$PROFILES/earshot-app.mobileprovision"
+
+      - name: Archive (App Store signing)
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -o pipefail
+          xcodebuild archive             -project Earshot.xcodeproj             -scheme Earshot             -configuration Release             -destination 'generic/platform=iOS'             -archivePath "$RUNNER_TEMP/Earshot.xcarchive"             DEVELOPMENT_TEAM="$TEAM_ID"             CODE_SIGN_STYLE=Manual             CODE_SIGN_IDENTITY="Apple Distribution"             APPSTORE_PROFILE_APP="Earshot App Store"             CURRENT_PROJECT_VERSION="${{ github.run_number }}" | tail -60
+
+      - name: Export and upload to App Store Connect
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>teamID</key><string>${TEAM_ID}</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>com.billroth.earshot</key><string>Earshot App Store</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive             -archivePath "$RUNNER_TEMP/Earshot.xcarchive"             -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"             -exportPath "$RUNNER_TEMP/export"             -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey.p8"             -authenticationKeyID "$KEY_ID"             -authenticationKeyIssuerID "$ISSUER_ID"
+
+      - name: Remove API key
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/keys"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
