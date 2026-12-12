@@ -1,0 +1,9 @@
+{
+  "name": "earshot-server",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@upstash/redis": "^1.41.1",
+    "@vercel/blob": "^2.9.0"
+  }
+}

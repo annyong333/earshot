@@ -1,0 +1,42 @@
+name: iOS build
+
+# Compiles the Earshot iPhone app for the simulator with no code signing,
+# so every change is checked without needing the Apple signing files.
+on:
+  push:
+    paths: ['ios/**', '.github/workflows/ios-*.yml']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+
+      # Same Xcode as the TestFlight build (the newest installed), so CI catches what would break the upload.
+      - name: Use the newest Xcode
+        run: |
+          XC=$(ls -d /Applications/Xcode_*.app | grep -v -i beta | sort -V | tail -1)
+          sudo xcode-select -s "$XC/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (simulator, unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project Earshot.xcodeproj \
+            -scheme Earshot \
+            -sdk iphonesimulator \
+            -configuration Debug \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO | tail -60

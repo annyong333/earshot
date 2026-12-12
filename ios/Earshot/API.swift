@@ -1,0 +1,98 @@
+import Foundation
+
+/// The Earshot server (server/api in the repo). The PC worker does the real work;
+/// the server only holds the queue and hands out download links.
+enum API {
+    static let base = URL(string: "https://earshot-ashy-six.vercel.app/api/")!
+
+    struct Song: Codable, Identifiable, Equatable {
+        let id: String
+        let videoId: String
+        let url: String
+        let parts: [String]
+        var title: String?
+        var artist: String?
+        var status: String          // queued, working, done, failed
+        var step: String?
+        var error: String?
+        var queuedAt: Double
+        var doneAt: Double?
+        var downloaded: Bool?
+
+        var displayTitle: String { title ?? "YouTube \(videoId)" }
+    }
+
+    struct SongList: Codable {
+        let songs: [Song]
+        let workerLastSeen: Double?
+    }
+
+    struct FileLink: Codable {
+        let name: String
+        let size: Int
+        let url: URL
+    }
+
+    struct FileList: Codable { let files: [FileLink] }
+
+    struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    static var passcode: String { Keychain.read("passcode") ?? "" }
+
+    static func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> Data {
+        var req = URLRequest(url: URL(string: path, relativeTo: base)!)
+        req.httpMethod = method
+        req.setValue(passcode, forHTTPHeaderField: "x-app-token")
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "content-type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        req.timeoutInterval = 30
+        let (data, response) = try await URLSession.shared.data(for: req)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 401 { throw Failure(message: "The passcode isn't right.") }
+        if !(200..<300).contains(code) {
+            let text = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            throw Failure(message: text ?? "The server answered \(code).")
+        }
+        return data
+    }
+
+    static func songs() async throws -> SongList {
+        try JSONDecoder().decode(SongList.self, from: try await request("songs"))
+    }
+
+    static func add(url: String, parts: [String]) async throws -> Song {
+        try JSONDecoder().decode(Song.self, from: try await request("songs", method: "POST", body: ["url": url, "parts": parts]))
+    }
+
+    static func files(_ id: String) async throws -> [FileLink] {
+        try JSONDecoder().decode(FileList.self, from: try await request("songs?files=\(id)")).files
+    }
+
+    static func markDownloaded(_ id: String) async throws {
+        _ = try await request("songs", method: "POST", body: ["downloaded": id])
+    }
+
+    static func retry(_ id: String) async throws {
+        _ = try await request("songs", method: "POST", body: ["retry": id])
+    }
+
+    static func remove(_ id: String) async throws {
+        _ = try await request("songs", method: "POST", body: ["remove": id])
+    }
+
+    static func register(device token: String) async throws {
+        _ = try await request("device", method: "POST", body: ["token": token])
+    }
+
+    /// Accepts youtube.com, youtu.be, music.youtube.com, shorts and live links.
+    static func looksLikeYouTube(_ text: String) -> Bool {
+        guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let host = url.host?.lowercased() else { return false }
+        return host.hasSuffix("youtube.com") || host == "youtu.be"
+    }
+}
