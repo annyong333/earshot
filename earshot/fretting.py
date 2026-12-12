@@ -336,7 +336,8 @@ def mark_legato(tab: list[TabNote], attacks: np.ndarray, max_gap: float = 0.08,
     A note counts as legato when the same string was already sounding just
     before it, the fret changes, and the audio shows no fresh pick attack:
     - up to 4 frets higher: hammer-on ("h");
-    - up to 4 frets lower: pull-off ("p");
+    - up to 4 frets lower: pull-off ("p"), only when the same move does
+      this most of the times it is played;
     - a bigger move: slide ("/" up, "\\" down).
 
     Songs repeat their riffs, so the same move (same string, same frets) is
@@ -347,6 +348,7 @@ def mark_legato(tab: list[TabNote], attacks: np.ndarray, max_gap: float = 0.08,
     attacks = np.asarray(attacks)
     last: dict[int, TabNote] = {}
     moves: dict[tuple[int, int, int], list[TabNote]] = {}
+    looks_legato: set[int] = set()
     for n in sorted(tab, key=lambda n: n.start):
         prev = last.get(n.string)
         last[n.string] = n
@@ -359,10 +361,15 @@ def mark_legato(tab: list[TabNote], attacks: np.ndarray, max_gap: float = 0.08,
         moves.setdefault((n.string, prev.fret, n.fret), []).append(n)
         if len(attacks) and np.min(np.abs(attacks - n.start)) <= pick_window:
             continue   # it was picked
-        n.technique = _legato_mark(n.fret - prev.fret)
+        looks_legato.add(id(n))
+        if n.fret > prev.fret or prev.fret - n.fret > 4:
+            n.technique = _legato_mark(n.fret - prev.fret)
+        # A single pull-off is not marked: in fingerpicking, a soft pluck
+        # after a higher note on the same string looks just like one. Only
+        # a move that keeps looking like a pull-off is marked (below).
 
     for (string, a, b), group in moves.items():
-        marked = sum(1 for n in group if n.technique)
+        marked = sum(1 for n in group if id(n) in looks_legato)
         if len(group) >= 3 and marked / len(group) >= majority:
             for n in group:
                 n.technique = _legato_mark(b - a)

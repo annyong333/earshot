@@ -15,6 +15,7 @@ Reports, per song:
 - found:   share of the published notes Earshot has at the exact pitch
 - place:   of those, share on the same string and fret as the published tab
 - techniques: published hammer-ons, pull-offs, slides and bends Earshot also marked
+  (and how many techniques Earshot marked where the tab has none)
 - open:    share of Earshot's matched notes on open strings (published share in brackets)
 """
 from __future__ import annotations
@@ -154,6 +155,8 @@ def score(tab_dir: Path, verbose: bool = True) -> dict[str, tuple]:
         tech = [(ref[i][3], mine[j]) for i, j in pairs if ref[i][3]]
         caught = sum(1 for t, n in tech if (n.bend if t == "b" else n.technique == t
                                             or (t in "/\\" and n.technique in ("/", "\\"))))
+        false_marks = sum(1 for i, j in pairs if not ref[i][3]
+                          and (mine[j].technique or mine[j].bend))
         results[song[0]] = (found, place, caught / len(tech) if tech else None)
         if verbose:
             used = [mine[j] for _, j in pairs]
@@ -162,7 +165,7 @@ def score(tab_dir: Path, verbose: bool = True) -> dict[str, tuple]:
                   f"({np.mean([r[2] == 0 for r in ref]):.0%})   median fret "
                   f"{np.median([n.fret for n in used]):.0f} ({np.median([r[2] for r in ref]):.0f})   "
                   f"[{mine[pairs[0][1]].start:.0f}-{mine[pairs[-1][1]].start:.0f} s]   "
-                  f"techniques {caught}/{len(tech)}")
+                  f"techniques {caught}/{len(tech)} (+{false_marks} wrong)")
     if verbose and results:
         print(f"  {'average':12s}            found {np.mean([r[0] for r in results.values()]):4.0%}"
               f"   place {np.mean([r[1] for r in results.values()]):4.0%}")
