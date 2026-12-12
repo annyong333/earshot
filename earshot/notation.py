@@ -8,6 +8,7 @@ Steps:
    strong, low chord attacks.
 4. Snap every note to the nearest sixteenth or triplet position within its beat.
 5. Split notes between the hands and write a two-staff score with music21.
+6. Print the chord names above the right hand, as in a songbook.
 """
 from __future__ import annotations
 
@@ -16,15 +17,24 @@ from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
-from music21 import (chord, clef, expressions, key, layout, meter, metadata,
+from music21 import (chord, clef, expressions, harmony, key, layout, meter, metadata,
                      note, stream,
                      tempo, tie)
 
+from earshot.chords import Chord
 from earshot.piano import Note, Pedal
 
 # Positions inside a beat we allow notes to land on (in beats).
 STRAIGHT = [0, 1 / 4, 1 / 2, 3 / 4, 1]
 TRIPLET = [0, 1 / 3, 2 / 3, 1]
+EIGHTHS = [0, 1 / 2, 1]
+# A beat is written in plain eighth notes unless sixteenths fit clearly better
+# (by more than this many beats per note, about 1/12 of a beat). Players
+# rarely place notes exactly, and a score full of sixteenths is hard to read.
+EIGHTH_SLACK = 0.08
+# A gap shorter than this (in beats) before the next note is filled by holding
+# the note on, instead of writing a tiny rest.
+FILL_GAP = 0.5
 
 
 def drop_ghost_notes(notes: list[Note], min_velocity: int = 35,
@@ -70,8 +80,14 @@ def beat_accents(notes: list[Note], beats: np.ndarray) -> np.ndarray:
     return acc
 
 
-def choose_meter(notes: list[Note], beats: np.ndarray) -> tuple[int, int]:
-    """Return (beats per bar, index of the first downbeat)."""
+def choose_meter(notes: list[Note], beats: np.ndarray,
+                 chords: list[Chord] | None = None) -> tuple[int, int]:
+    """Return (beats per bar, index of the first downbeat).
+
+    Loud low attacks show where the strong beats are, but in 4/4 beats 1 and 3
+    often hit equally hard. Chords settle it: a chord that lasts a whole bar
+    starts on beat 1, so the bar start that more of the chord time hangs from
+    wins between the two."""
     acc = beat_accents(notes, beats)
     best = (0.0, 4, 0)
     for per_bar in (2, 3, 4, 6):
@@ -83,7 +99,16 @@ def choose_meter(notes: list[Note], beats: np.ndarray) -> tuple[int, int]:
             score = (on - off) / (acc.mean() + 1e-9) + 0.02 * per_bar
             if score > best[0]:
                 best = (score, per_bar, phase)
-    return best[1], best[2]
+    per_bar, phase = best[1], best[2]
+    if chords and per_bar == 4:
+        weight = np.zeros(4)
+        for c in chords:
+            a, b = time_to_beats(c.start, beats), time_to_beats(c.end, beats)
+            weight[int(round(a)) % 4] += min(b - a, 4.0)
+        other = (phase + 2) % 4
+        if weight[other] > 1.2 * weight[phase]:
+            phase = other
+    return per_bar, phase
 
 
 def time_to_beats(t: float, beats: np.ndarray) -> float:
@@ -103,9 +128,9 @@ def _snap_to(pos: float, grid: list[float]) -> float:
 
 
 def choose_beat_grids(positions: list[float]) -> dict[int, list[float]]:
-    """Pick one grid (straight sixteenths or triplets) for each beat, so rhythms
-    within a beat are never a confusing mix of the two. Triplets must fit clearly
-    better to be chosen."""
+    """Pick one grid (eighths, sixteenths or triplets) for each beat, so rhythms
+    within a beat are never a confusing mix. Triplets must fit clearly better to
+    be chosen, and sixteenths must fit clearly better than plain eighths."""
     by_beat: dict[int, list[float]] = {}
     for pos in positions:
         by_beat.setdefault(int(np.floor(pos)), []).append(pos)
@@ -113,7 +138,13 @@ def choose_beat_grids(positions: list[float]) -> dict[int, list[float]]:
     for b, ps in by_beat.items():
         err_s = sum(abs(_snap_to(p, STRAIGHT) - p) for p in ps)
         err_t = sum(abs(_snap_to(p, TRIPLET) - p) for p in ps)
-        grids[b] = TRIPLET if err_t < 0.6 * err_s else STRAIGHT
+        err_e = sum(abs(_snap_to(p, EIGHTHS) - p) for p in ps)
+        if err_t < 0.6 * err_s:
+            grids[b] = TRIPLET
+        elif err_e <= err_s + EIGHTH_SLACK * len(ps):
+            grids[b] = EIGHTHS
+        else:
+            grids[b] = STRAIGHT
     return grids
 
 
@@ -172,7 +203,10 @@ def _hand_stream(placed: list[Placed], total_beats: float) -> stream.Part:
     for i, t in enumerate(onsets):
         group = [p for p in placed if p.start == t]
         nxt = onsets[i + 1] if i + 1 < len(onsets) else total_beats
-        dur = min(max(p.end for p in group), nxt) - t
+        end = max(p.end for p in group)
+        if nxt - end <= FILL_GAP:   # hold on rather than write a tiny rest
+            end = nxt
+        dur = min(end, nxt) - t
         if dur <= 0:
             continue
         pitches = sorted({p.pitch for p in group})
@@ -261,7 +295,18 @@ def write_performance_midi(placed: list[Placed], grid: tuple[np.ndarray, int],
 def add_pedal_marks(part: stream.Part, pedals: list[Pedal], beats: np.ndarray,
                     first: int) -> None:
     """Write "Ped." where the pedal goes down and "*" where it comes up, under
-    the bass staff, snapped to the nearest eighth note."""
+    the bass staff, snapped to the nearest eighth note. When the pedal is
+    changed all the time (more than once every two bars), one instruction at the
+    start reads far better than a mark under every chord."""
+    used = [p for p in pedals if time_to_beats(p.start, beats) >= first]
+    bars = (time_to_beats(used[-1].end, beats) - first) / 4 if used else 0
+    if bars and len(used) > bars / 2:
+        down = max(0.0, round(time_to_beats(used[0].start, beats) * 2) / 2 - first)
+        mark = expressions.TextExpression("With pedal, changing with the chords")
+        mark.placement = "below"
+        mark.style.fontStyle = "italic"
+        part.insert(down, mark)
+        return
     for ped in pedals:
         down = round(time_to_beats(ped.start, beats) * 2) / 2 - first
         up = round(time_to_beats(ped.end, beats) * 2) / 2 - first
@@ -274,13 +319,30 @@ def add_pedal_marks(part: stream.Part, pedals: list[Pedal], beats: np.ndarray,
             part.insert(pos, mark)
 
 
+def chord_symbols(chords: list[Chord], beats: np.ndarray, first: int
+                  ) -> list[tuple[float, harmony.ChordSymbol]]:
+    """Chord names placed on the nearest half beat, one per change."""
+    out: list[tuple[float, harmony.ChordSymbol]] = []
+    last = None
+    for c in chords:
+        pos = round(time_to_beats(c.start, beats) * 2) / 2 - first
+        name = c.name()
+        if pos < 0 or name == last or (out and pos <= out[-1][0]):
+            continue
+        sym = harmony.ChordSymbol(name.replace("b", "-"))
+        out.append((pos, sym))
+        last = name
+    return out
+
+
 def build_score(notes: list[Note], beats: np.ndarray, title: str,
-                pedals: list[Pedal] | None = None, bpm: float | None = None
+                pedals: list[Pedal] | None = None, bpm: float | None = None,
+                chords: list[Chord] | None = None
                 ) -> tuple[stream.Score, list[Placed], tuple[np.ndarray, int]]:
     """Returns the score, the snapped notes, and (beat grid, first downbeat index)."""
     notes = drop_ghost_notes(notes)
     beats = clean_beats(beats)
-    per_bar, first = choose_meter(notes, beats)
+    per_bar, first = choose_meter(notes, beats, chords)
     placed = place_notes(notes, beats, first)
     total = float(np.ceil(max(p.end for p in placed) / per_bar) * per_bar)
     right, left = split_hands(placed)
@@ -295,6 +357,9 @@ def build_score(notes: list[Note], beats: np.ndarray, title: str,
         part.insert(0, meter.TimeSignature(f"{per_bar}/4"))
         if clef_obj.sign == "F" and pedals:
             add_pedal_marks(part, pedals, beats, first)
+        if clef_obj.sign == "G" and chords:
+            for pos, sym in chord_symbols(chords, beats, first):
+                part.insert(pos, sym)
         score.insert(0, part)
     # Key signature from the pitches, shared by both staves.
     k = detect_key(notes)

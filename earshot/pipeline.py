@@ -139,7 +139,10 @@ def piano_score(source: str, title: str | None = None) -> Path:
                                           "downbeats": downbeats.tolist()}))
 
     beats = steady_beats(beats, stem)
-    score, placed, grid = build_score(notes, beats, title, pedals)
+    bass = song_dir / "bass.wav"
+    chords = tidy_chords(detect_chords(notes, beats, bass if bass.exists() else None),
+                         float(np.median(np.diff(beats))))
+    score, placed, grid = build_score(notes, beats, title, pedals, chords=chords)
     xml = Path(score.write("musicxml", fp=str(song_dir / "piano.musicxml")))
     # MIDI and MP3 play the written notes, but timed to the real performance's
     # beats, so they line up with the original recording.
