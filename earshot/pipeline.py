@@ -13,7 +13,7 @@ from earshot.beats import steady_beats, track_beats
 from earshot.chords import detect_chords, tidy_chords
 from earshot.download import fetch_audio, fetch_video
 from earshot.fretting import best_fretting, mark_legato
-from earshot.guitar import keep_plucked_notes, transcribe_guitar
+from earshot.guitar import join_bends, keep_plucked_notes, transcribe_guitar
 from earshot.player import build_player
 from earshot.shapes import apply_shape_fingers
 from earshot.notation import build_score, write_performance_midi
@@ -67,7 +67,7 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "") -> Pa
     else:
         notes = transcribe_guitar(stem)
         notes_file.write_text(json.dumps({"notes": [asdict(n) for n in notes]}))
-    notes = merge_false_repeats(keep_plucked_notes(notes, stem), stem)
+    notes = merge_false_repeats(keep_plucked_notes(join_bends(notes), stem), stem)
 
     fretting, capo_scores = best_fretting(notes)
     mark_legato(fretting.notes, pick_attacks(stem))

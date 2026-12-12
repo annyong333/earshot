@@ -121,3 +121,67 @@ def transcribe_guitar(wav: Path, onset_threshold: float = 0.5,
     notes.sort(key=lambda n: (n.start, n.pitch))
     return notes
 
+
+
+def join_bends(notes: list[Note], max_gap: float = 0.04, max_step_length: float = 0.15,
+               max_rise: int = 3) -> list[Note]:
+    """Put bent notes back together.
+
+    When a string is bent, the detector often hears a chain of short notes
+    climbing a semitone at a time (A, A#, B), each starting the instant the
+    last one stops. A picked or hammered note jumps straight to its pitch;
+    only a bend glides through the pitches in between. Such a chain becomes
+    one note at the starting pitch, with its bend size. A chain sliding back
+    down right after (the release) is folded into the same note.
+    """
+    notes = sorted(notes, key=lambda n: n.start)
+    used = [False] * len(notes)
+    # notes starting right as each note ends, one semitone away
+    out = []
+    for i, n in enumerate(notes):
+        if used[i]:
+            continue
+        chain, k = [i], i
+        direction = +1
+        peak = n.pitch
+        while True:
+            last = notes[chain[-1]]
+            nxt = None
+            for j in range(chain[-1] + 1, len(notes)):
+                m = notes[j]
+                if m.start > last.end + max_gap:
+                    break
+                if used[j] or abs(m.start - last.end) > max_gap:
+                    continue
+                # the next step, or the detector hearing the same pitch twice
+                if m.pitch in (last.pitch + direction, last.pitch):
+                    nxt = j
+                    break
+                if direction == +1 and m.pitch == last.pitch - 1 and peak - n.pitch >= 2:
+                    direction, nxt = -1, j   # the release starts
+                    break
+            if nxt is None:
+                break
+            # every step but the last is a quick pass through a pitch
+            if last.end - last.start > max_step_length and len(chain) > 1:
+                break
+            if direction == +1 and notes[nxt].pitch - n.pitch > max_rise:
+                break
+            if direction == -1 and notes[nxt].pitch < n.pitch:
+                break
+            chain.append(nxt)
+            peak = max(peak, notes[nxt].pitch)
+        rise = peak - n.pitch
+        # a single half-step move could just as well be a hammer-on: needs
+        # the pass through a middle pitch to count as a bend
+        if rise >= 2 and n.end - n.start <= max_step_length:
+            for j in chain:
+                used[j] = True
+            end = max(notes[j].end for j in chain)
+            out.append(Note(n.pitch, n.start, end, max(notes[j].velocity for j in chain),
+                            float(rise), False))
+        else:
+            used[i] = True
+            out.append(n)
+    out.sort(key=lambda n: (n.start, n.pitch))
+    return out

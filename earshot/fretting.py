@@ -87,6 +87,43 @@ WEIGHTS = {
 }
 
 
+# Lead playing (single-note melodies and solos) sits in a "box" up the neck
+# rather than in open position. Where a passage sounds like lead playing, the
+# costs blend towards these: open strings cost extra and height costs less.
+LEAD_WEIGHTS = {"open": 0.6, "height": 0.0}
+# How lead-like a passage is comes from how many notes ring at once: about
+# 1.5-2 in solos and single-note lines, 2.5-3.5 in strummed or fingerpicked parts.
+LEAD_RINGING = (1.8, 2.4)   # fully lead at or below the first, not at all above the second
+LEAD_WINDOW = 3.0           # seconds either side used to judge a passage
+
+
+def lead_amounts(events: list[list[Note]], style: str = "auto") -> list[float]:
+    """For each event, 0 (open-position / chord playing) to 1 (lead playing).
+
+    style "open" or "lead" forces the answer for the whole song."""
+    if style == "open":
+        return [0.0] * len(events)
+    if style == "lead":
+        return [1.0] * len(events)
+    notes = sorted((n for e in events for n in e), key=lambda n: n.start)
+    if not notes:
+        return []
+    starts = np.array([n.start for n in notes])
+    ends = np.array([n.end for n in notes])
+    ringing = np.empty(len(notes))
+    for k, t in enumerate(starts):
+        lo, hi = np.searchsorted(starts, t - 10.0), np.searchsorted(starts, t, side="right")
+        ringing[k] = np.sum(ends[lo:hi] > t + 0.02)
+    out = []
+    low, high = LEAD_RINGING
+    for e in events:
+        t = e[0].start
+        a, b = np.searchsorted(starts, t - LEAD_WINDOW), np.searchsorted(starts, t + LEAD_WINDOW)
+        level = float(np.mean(ringing[a:b])) if b > a else high
+        out.append(float(np.clip((high - level) / (high - low), 0.0, 1.0)))
+    return out
+
+
 UNPLAYABLE = 10.0    # cost of leaving out a note that cannot be reached at all
 OVERTONE_SKIP = 1.5  # cost of leaving out a note that may only be an overtone
 
@@ -158,10 +195,16 @@ def _position(combo) -> float | None:
     return sum(fretted) / len(fretted) if fretted else None
 
 
-def fret_song(notes: list[Note], capo: int, tuning_shift: int = 0) -> Fretting:
+def fret_song(notes: list[Note], capo: int, tuning_shift: int = 0,
+              style: str = "auto") -> Fretting:
+    """Choose a string and fret for every note.
+
+    style: "auto" decides passage by passage between open-position and lead
+    playing; "open" or "lead" uses one style for the whole song."""
     open_strings = [o + tuning_shift + capo for o in STANDARD]
     events = group_events(notes)
     layers = [(ev, candidates(ev, open_strings)) for ev in events]
+    leads = lead_amounts(events, style)
 
     # Viterbi: best total cost ending in each candidate of each event
     INF = float("inf")
@@ -173,11 +216,14 @@ def fret_song(notes: list[Note], capo: int, tuning_shift: int = 0) -> Fretting:
     prev_hand: list[float] = []
     back: list[list[int]] = []
     prev_layer = None
-    for ev, cands in layers:
+    for (ev, cands), lead in zip(layers, leads):
         costs, ptrs, hands = [], [], []
         for c_cost, combo in cands:
-            c_cost += WEIGHTS["open"] * sum(1 for c in combo if c[1] == 0)
             pos = _position(combo)
+            opens = sum(1 for c in combo if c[1] == 0)
+            c_cost += ((1 - lead) * WEIGHTS["open"] + lead * LEAD_WEIGHTS["open"]) * opens
+            if pos is not None:   # swap part of the height cost for the lead one
+                c_cost += lead * (LEAD_WEIGHTS["height"] - WEIGHTS["height"]) * pos
             if prev_layer is None:
                 costs.append(c_cost)
                 ptrs.append(-1)
@@ -262,7 +308,7 @@ TUNING_PENALTY = {0: 0.0, -1: 0.02, -2: 0.06}   # per note
 
 
 def best_fretting(notes: list[Note], max_capo: int = 7,
-                  capo_penalty: float = 0.02) -> tuple[Fretting, dict[tuple[int, int], float]]:
+                  capo_penalty: float = 0.02, style: str = "auto") -> tuple[Fretting, dict[tuple[int, int], float]]:
     """Try every tuning (standard, half step down, whole step down) and every
     capo position, and keep the combination that is easiest to play.
 
@@ -274,7 +320,7 @@ def best_fretting(notes: list[Note], max_capo: int = 7,
     best = None
     for shift, tune_cost in TUNING_PENALTY.items():
         for capo in range(max_capo + 1):
-            f = fret_song(notes, capo, shift)
+            f = fret_song(notes, capo, shift, style)
             score = f.cost + (capo_penalty * capo + tune_cost) * len(notes)
             results[(shift, capo)] = score
             if best is None or score < best[0]:

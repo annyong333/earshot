@@ -109,10 +109,11 @@ def cleaned_notes(work_id: str) -> list[Note]:
     if cache.exists():
         return pickle.loads(cache.read_bytes())
     from earshot.cleanup import merge_false_repeats
-    from earshot.guitar import keep_plucked_notes
+    from earshot.guitar import join_bends, keep_plucked_notes
     d = Path("work") / work_id
     raw = [Note(**n) for n in json.loads((d / "guitar_notes.json").read_text())["notes"]]
-    notes = merge_false_repeats(keep_plucked_notes(raw, d / "guitar.wav"), d / "guitar.wav")
+    notes = merge_false_repeats(keep_plucked_notes(join_bends(raw), d / "guitar.wav"),
+                                d / "guitar.wav")
     cache.write_bytes(pickle.dumps(notes))
     return notes
 
