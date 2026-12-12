@@ -10,11 +10,12 @@ import numpy as np
 from earshot.audio import media_offset, midi_to_wav_array, to_mp3
 from earshot.cleanup import keep_real_attacks, merge_false_repeats
 from earshot.beats import steady_beats, track_beats
-from earshot.chords import detect_chords
+from earshot.chords import detect_chords, tidy_chords
 from earshot.download import fetch_audio, fetch_video
-from earshot.fretting import best_fretting
-from earshot.guitar import transcribe_guitar
+from earshot.fretting import best_fretting, mark_legato
+from earshot.guitar import keep_plucked_notes, transcribe_guitar
 from earshot.player import build_player
+from earshot.shapes import apply_shape_fingers
 from earshot.notation import build_score, write_performance_midi
 from earshot.piano import Note, pedals_from_midi, transcribe_piano
 from earshot.render import render_html
@@ -44,6 +45,16 @@ def _beats(wav: Path, song_dir: Path) -> tuple[np.ndarray, np.ndarray]:
     return beats, downbeats
 
 
+def pick_attacks(wav: Path) -> np.ndarray:
+    """Moments where a string was picked (sudden bursts in the whole track)."""
+    import librosa
+    import soundfile as sf
+
+    y, sr = sf.read(str(wav), dtype="float32", always_2d=True)
+    return librosa.onset.onset_detect(y=y.mean(axis=1), sr=sr, hop_length=256,
+                                      units="time", delta=0.1)
+
+
 def guitar_lesson(source: str, title: str | None = None, artist: str = "") -> Path:
     """Make the guitar lesson player (guitar.html) plus guitar.mid / guitar.mp3."""
     wav, song_dir = _prepare(source)
@@ -56,12 +67,16 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "") -> Pa
     else:
         notes, offset = transcribe_guitar(stem, song_dir)
         notes_file.write_text(json.dumps({"offset": offset, "notes": [asdict(n) for n in notes]}))
-    notes = merge_false_repeats(keep_real_attacks(notes, stem), stem)
+    notes = merge_false_repeats(keep_plucked_notes(notes, stem), stem)
 
     fretting, capo_scores = best_fretting(notes)
+    mark_legato(fretting.notes, pick_attacks(stem))
     print(f"Capo {fretting.capo} (scores {', '.join(f'{k}: {v:.0f}' for k, v in capo_scores.items())})")
     beats, downbeats = _beats(wav, song_dir)
-    chords = detect_chords(notes, beats, song_dir / "bass.wav")
+    chords = tidy_chords(detect_chords(notes, beats, song_dir / "bass.wav"),
+                         float(np.median(np.diff(beats))))
+    print(f"Used standard chord-shape fingers for "
+          f"{apply_shape_fingers(fretting.notes, chords, fretting.capo + fretting.tuning_shift)} notes")
 
     import pretty_midi
     pm = pretty_midi.PrettyMIDI()

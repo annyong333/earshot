@@ -7,13 +7,21 @@ import json
 from pathlib import Path
 
 from earshot.chords import Chord
-from earshot.fretting import Fretting
+from earshot.fretting import Fretting, TabNote
+from earshot.tips import lesson_tips
 
 TUNING_NAMES = {0: "Standard", -1: "E♭ (half step down)", -2: "D (whole step down)"}
 
 
 def _ordinal(n: int) -> str:
     return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def _marks(n: TabNote) -> str:
+    """Technique marks drawn with a tab number: h, p, / or \\, then a bend
+    (b½ = half step, b1 = whole step) and ~ for vibrato."""
+    bend = "" if not n.bend else "b½" if n.bend == 0.5 else f"b{n.bend:g}"
+    return n.technique + bend + ("~" if n.vibrato else "")
 
 
 def build_player(out: Path, title: str, artist: str, video: str, fretting: Fretting,
@@ -26,10 +34,11 @@ def build_player(out: Path, title: str, artist: str, video: str, fretting: Frett
         "capo": capo,
         "capoText": f"{_ordinal(capo)} fret" if capo else "None",
         "tuning": TUNING_NAMES.get(shift, f"{shift:+d} semitones"),
-        "notes": [[round(n.start, 3), round(n.end, 3), n.string, n.fret, n.finger]
+        "notes": [[round(n.start, 3), round(n.end, 3), n.string, n.fret, n.finger, _marks(n)]
                   for n in sorted(fretting.notes, key=lambda n: (n.start, -n.string))],
-        "chords": [[round(c.start, 3), round(c.end, 3), c.name(capo + shift), c.name()]
-                   for c in chords],
+        "chords": [[round(c.start, 3), round(c.end, 3), c.name(capo + shift), c.name(), head, tip]
+                   for c, (head, tip) in zip(chords, lesson_tips(chords, fretting.notes,
+                                                                  capo + shift))],
         "downbeats": [round(b, 3) for b in downbeats],
     }
     page = TEMPLATE.replace("__TITLE__", html_lib.escape(f"{title} — guitar"))
@@ -67,6 +76,7 @@ TEMPLATE = r"""<!doctype html>
   .facts .shape { color: var(--shape); font-size: 40px; }
   .facts .small { font-size: 17px; font-weight: 600; padding-top: 10px; }
   .tip { border-top: 1px solid #d8d1c3; margin-top: 14px; padding-top: 12px; font-size: 16px; }
+  .tip h2 { font: 26px/1.15 Georgia, "Times New Roman", serif; margin: 0 0 6px; }
   .legend { margin-top: 10px; font: 11px ui-monospace, Consolas, monospace; color: var(--card-muted);
             letter-spacing: .05em; }
   canvas { display: block; width: 100%; }
@@ -103,8 +113,8 @@ TEMPLATE = r"""<!doctype html>
       <div><label>NEXT</label><div class="big" id="next">–</div></div>
       <div><label>CAPO</label><div class="small" id="capo"></div></div>
     </div>
-    <div class="tip" id="tip"></div>
-    <div class="legend">FINGERS 1–4 &nbsp;·&nbsp; 0 OPEN STRING &nbsp;·&nbsp; TAB FRETS COUNT FROM THE CAPO</div>
+    <div class="tip"><h2 id="heading"></h2><div id="tip"></div></div>
+    <div class="legend">0 OPEN &nbsp;·&nbsp; h HAMMER-ON &nbsp;·&nbsp; p PULL-OFF &nbsp;·&nbsp; / SLIDE &nbsp;·&nbsp; b BEND &nbsp;·&nbsp; ~ VIBRATO<br>FINGERS 1–4 &nbsp;·&nbsp; TAB FRETS COUNT FROM THE CAPO</div>
   </div>
 </div>
 <canvas id="neck"></canvas>
@@ -151,9 +161,9 @@ function updateCard(t) {
   document.getElementById("shape").textContent = cur ? cur[2] : "–";
   document.getElementById("sounds").textContent = cur ? cur[3] : "–";
   document.getElementById("next").textContent = nxt ? nxt[2] : "–";
+  document.getElementById("heading").textContent = cur ? cur[4] : (D.capo ? `Capo on the ${D.capoText}` : "Ready");
   document.getElementById("tip").textContent = cur
-    ? (D.capo ? `Finger a ${cur[2]} shape with the capo on the ${D.capoText}; it sounds as ${cur[3]}.`
-              : `Play ${cur[2]}.`)
+    ? cur[5] + (D.capo && cur[2] !== cur[3] ? ` With the capo it sounds as ${cur[3]}.` : "")
     : (D.capo ? `Put a capo on the ${D.capoText}. Press play to start.` : "Press play to start.");
 }
 
@@ -256,8 +266,29 @@ function drawTab(t) {
   }
   // notes
   ctx.textAlign = "center"; ctx.font = "600 14px ui-monospace, Consolas, monospace";
-  for (const [st, en, s, f] of visibleNotes(t0, t1)) {
-    const x = tx(st), y = sy(s), now = st <= t + 0.02 && t < Math.max(en, st + 0.2);
+  const lastOnString = {};
+  for (const [st, en, s, f, , marks] of visibleNotes(t0 - 1, t1)) {
+    const prev = lastOnString[s]; lastOnString[s] = [st, f];
+    const legato = marks && marks[0], x = tx(st), y = sy(s);
+    if (prev && (legato === "h" || legato === "p")) {           // arc from the previous note
+      const px = tx(prev[0]);
+      ctx.strokeStyle = C.muted; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(px + 6, y - 11); ctx.quadraticCurveTo((px + x) / 2, y - 22, x - 6, y - 11); ctx.stroke();
+      ctx.fillStyle = C.muted; ctx.font = "11px system-ui"; ctx.fillText(legato, (px + x) / 2, y - 19);
+    } else if (prev && (legato === "/" || legato === "\\")) {   // slide line between the numbers
+      const px = tx(prev[0]);
+      ctx.strokeStyle = C.muted; ctx.lineWidth = 1.5; ctx.beginPath();
+      if (legato === "/") { ctx.moveTo(px + 10, y + 6); ctx.lineTo(x - 10, y - 6); }
+      else { ctx.moveTo(px + 10, y - 6); ctx.lineTo(x - 10, y + 6); }
+      ctx.stroke();
+    }
+    ctx.font = "600 14px ui-monospace, Consolas, monospace";
+    const extra = marks ? marks.replace(/^[hp\/\\]/, "") : "";
+    if (extra) { ctx.fillStyle = C.muted; ctx.font = "11px system-ui"; ctx.textAlign = "left";
+                 ctx.fillText(extra, x + 9, y - 9); ctx.textAlign = "center";
+                 ctx.font = "600 14px ui-monospace, Consolas, monospace"; }
+    if (st < t0) continue;
+    const now = st <= t + 0.02 && t < Math.max(en, st + 0.2);
     if (en - st > 0.3) {
       ctx.strokeStyle = now ? C.accent : "#6b6f76"; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.moveTo(x + 10, y); ctx.lineTo(tx(en), y); ctx.stroke();

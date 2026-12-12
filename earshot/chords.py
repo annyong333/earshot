@@ -19,7 +19,7 @@ QUALITIES = {          # suffix: intervals above the root
     "sus4": (0, 5, 7),
 }
 # simple triads are far more common, so the fancier ones must clearly fit better
-PRIOR = {"": 0.06, "m": 0.06, "7": 0.0, "maj7": 0.0, "m7": 0.0, "sus2": -0.02, "sus4": -0.02}
+PRIOR = {"": 0.06, "m": 0.06, "7": 0.0, "maj7": 0.0, "m7": 0.0, "sus2": -0.05, "sus4": -0.05}
 
 
 @dataclass
@@ -131,3 +131,46 @@ def detect_chords(notes: list[Note], beats: np.ndarray, bass_wav: Path | None = 
         else:
             chords.append(Chord(float(edges[i]), float(edges[i + 1]), root, q))
     return chords
+
+
+def tidy_chords(chords: list[Chord], beat: float) -> list[Chord]:
+    """Clean up the chord chart so it reads the way a songbook would.
+
+    - A short sus chord right next to the plain chord with the same root is
+      usually that chord with an open string ringing over it, so it is folded
+      in (e.g. D Dsus4 D becomes one D).
+    - A chord lasting under one beat is absorbed by its longer neighbour.
+    """
+    out = [Chord(c.start, c.end, c.root, c.quality) for c in chords]
+
+    def neighbours(i):
+        return [j for j in (i - 1, i + 1) if 0 <= j < len(out)
+                and (abs(out[j].end - out[i].start) < 1e-6 or abs(out[i].end - out[j].start) < 1e-6)]
+
+    changed = True
+    while changed:
+        changed = False
+        for i, c in enumerate(out):
+            dur = c.end - c.start
+            if c.quality.startswith("sus") and dur < 2.5 * beat:
+                same = [j for j in neighbours(i) if out[j].root == c.root
+                        and not out[j].quality.startswith("sus")]
+                if same:
+                    c.quality = out[same[0]].quality
+                    changed = True
+            elif dur < 0.75 * beat:
+                nb = neighbours(i)
+                if nb:
+                    j = max(nb, key=lambda j: out[j].end - out[j].start)
+                    c.root, c.quality = out[j].root, out[j].quality
+                    changed = True
+        merged: list[Chord] = []
+        for c in out:
+            if merged and merged[-1].root == c.root and merged[-1].quality == c.quality \
+                    and abs(merged[-1].end - c.start) < 1e-6:
+                merged[-1].end = c.end
+            else:
+                merged.append(c)
+        changed = changed and len(merged) < len(out)
+        out = merged
+    return out

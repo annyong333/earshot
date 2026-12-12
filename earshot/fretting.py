@@ -14,6 +14,8 @@ from __future__ import annotations
 import itertools
 from dataclasses import dataclass
 
+import numpy as np
+
 from earshot.piano import Note
 
 STANDARD = [40, 45, 50, 55, 59, 64]  # open strings, low E (6th) to high E (1st)
@@ -32,6 +34,9 @@ class TabNote:
     fret: int     # counted from the capo (0 = open or capo)
     finger: int   # 0 = open string, 1-4 = index..little finger
     velocity: int
+    bend: float = 0.0
+    vibrato: bool = False
+    technique: str = ""   # "h" hammer-on, "p" pull-off, "/" or "\\" slide, "" picked
 
 
 @dataclass
@@ -171,7 +176,9 @@ def fret_song(notes: list[Note], capo: int, tuning_shift: int = 0) -> Fretting:
     tab: list[TabNote] = []
     for (ev, cands), ci in zip(layers, choice):
         for s, f, n in cands[ci][1]:
-            tab.append(TabNote(n.start, n.end, n.pitch, 6 - s, f, 0, n.velocity))
+            # an open string cannot be bent or given vibrato
+            tab.append(TabNote(n.start, n.end, n.pitch, 6 - s, f, 0, n.velocity,
+                               n.bend if f else 0.0, n.vibrato and f > 0))
     assign_fingers(tab)
     return Fretting(tab, capo, tuning_shift, total)
 
@@ -239,3 +246,31 @@ def best_fretting(notes: list[Note], max_capo: int = 7,
         if best is None or score < best[0]:
             best = (score, f)
     return best[1], results
+
+
+def mark_legato(tab: list[TabNote], attacks: np.ndarray, max_gap: float = 0.08,
+                max_interval: float = 0.6, pick_window: float = 0.05) -> None:
+    """Find notes played by the fretting hand alone.
+
+    A note counts as legato when the same string was already sounding just
+    before it, the fret changes, and the audio shows no fresh pick attack:
+    - up to 4 frets higher: hammer-on ("h");
+    - up to 4 frets lower: pull-off ("p");
+    - a bigger move: slide ("/" up, "\\" down).
+    """
+    attacks = np.asarray(attacks)
+    last: dict[int, TabNote] = {}
+    for n in sorted(tab, key=lambda n: n.start):
+        prev = last.get(n.string)
+        last[n.string] = n
+        if prev is None or prev.fret == n.fret:
+            continue
+        if prev.end < n.start - max_gap or n.start - prev.start > max_interval:
+            continue
+        if len(attacks) and np.min(np.abs(attacks - n.start)) <= pick_window:
+            continue   # it was picked
+        step = n.fret - prev.fret
+        if abs(step) <= 4:
+            n.technique = "h" if step > 0 else "p"
+        else:
+            n.technique = "/" if step > 0 else "\\"

@@ -9,6 +9,7 @@ previous note when there is no real jump.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -59,7 +60,7 @@ def merge_false_repeats(notes: list[Note], wav_path: Path, small_rise: float = 3
             if rise < small_rise or (rise < quick_rise and gap < quick_gap):
                 prev.end = max(prev.end, n.end)  # keep ringing instead of re-striking
                 continue
-        kept = Note(n.pitch, n.start, n.end, n.velocity)
+        kept = replace(n)
         out.append(kept)
         sounding[n.pitch] = kept
     print(f"Merged {len(notes) - len(out)} false re-strikes; {len(out)} notes remain")

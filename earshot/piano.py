@@ -51,6 +51,8 @@ class Note:
     start: float      # seconds
     end: float        # seconds
     velocity: int     # 1-127, how hard the key was struck
+    bend: float = 0.0       # guitar: largest upward bend, in semitones
+    vibrato: bool = False   # guitar: the pitch wobbles while it rings
 
 
 @dataclass
