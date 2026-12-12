@@ -64,3 +64,36 @@ def merge_false_repeats(notes: list[Note], wav_path: Path, small_rise: float = 3
         sounding[n.pitch] = kept
     print(f"Merged {len(notes) - len(out)} false re-strikes; {len(out)} notes remain")
     return out
+
+
+def keep_real_attacks(notes: list[Note], wav_path: Path, max_offset: float = 0.06,
+                      sensitivity: float = 0.1, relative_loudness: float = 0.6,
+                      neighbourhood: float = 0.75) -> list[Note]:
+    """Keep only notes that a key press could have made.
+
+    The piano model reports many notes that were never struck: echoes of real
+    notes ringing under the pedal, and leftovers of other instruments. Two tests:
+    1. The note must line up (within `max_offset` s) with an attack found in
+       the audio itself, the sudden burst of sound a piano hammer makes.
+    2. It must not be far quieter than the loudest note struck around the same
+       moment (within `neighbourhood` s), since echoes are much softer.
+    Tuned on Passenger Seat 1:13-1:17, where 4 real chords became 61 notes.
+    """
+    import librosa
+
+    y, sr = sf.read(str(wav_path), dtype="float32", always_2d=True)
+    env = librosa.onset.onset_strength(y=y.mean(axis=1), sr=sr, hop_length=HOP)
+    attacks = librosa.onset.onset_detect(onset_envelope=env, sr=sr, hop_length=HOP,
+                                         units="time", delta=sensitivity)
+    starts = np.array([n.start for n in notes])
+    vels = np.array([n.velocity for n in notes])
+    keep = []
+    for n in notes:
+        if len(attacks) == 0 or np.min(np.abs(attacks - n.start)) > max_offset:
+            continue
+        local_max = vels[np.abs(starts - n.start) <= neighbourhood].max()
+        if n.velocity < relative_loudness * local_max:
+            continue
+        keep.append(n)
+    print(f"Kept {len(keep)} of {len(notes)} notes that match a real key press")
+    return keep
