@@ -1,0 +1,171 @@
+"""Run the whole song -> sheet music process, reusing any steps already done."""
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+import numpy as np
+
+from earshot.audio import media_offset, midi_to_wav_array, to_mp3
+from earshot.cleanup import keep_real_attacks, merge_false_repeats
+from earshot.beats import steady_beats, track_beats
+from earshot.chords import detect_chords, tidy_chords
+from earshot.download import fetch_audio, fetch_video
+from earshot.fretting import best_fretting, mark_legato
+from earshot.guitar import join_bends, keep_plucked_notes, transcribe_guitar
+from earshot.player import build_player
+from earshot.shapes import apply_shape_fingers
+from earshot.notation import build_score, write_performance_midi
+from earshot.piano import Note, pedals_from_midi, transcribe_piano
+from earshot.render import render_html
+from earshot.separate import separate
+
+WORK = Path("work")
+
+
+def _prepare(source: str) -> tuple[Path, Path]:
+    """Download (if needed) and split the song; returns (song wav, stem folder)."""
+    wav = Path(source) if Path(source).exists() else None
+    if wav is None:
+        wav = fetch_audio(source, WORK)
+    song_dir = WORK / wav.stem
+    if not (song_dir / "guitar.wav").exists() or not (song_dir / "piano.wav").exists():
+        separate(wav, song_dir)
+    return wav, song_dir
+
+
+def _beats(wav: Path, song_dir: Path) -> tuple[np.ndarray, np.ndarray]:
+    beats_file = song_dir / "beats.json"
+    if beats_file.exists():
+        b = json.loads(beats_file.read_text())
+        return np.asarray(b["beats"]), np.asarray(b["downbeats"])
+    beats, downbeats = track_beats(wav)
+    beats_file.write_text(json.dumps({"beats": beats.tolist(), "downbeats": downbeats.tolist()}))
+    return beats, downbeats
+
+
+def pick_attacks(wav: Path) -> np.ndarray:
+    """Moments where a string was picked (sudden bursts in the whole track)."""
+    import librosa
+    import soundfile as sf
+
+    y, sr = sf.read(str(wav), dtype="float32", always_2d=True)
+    return librosa.onset.onset_detect(y=y.mean(axis=1), sr=sr, hop_length=256,
+                                      units="time", delta=0.1)
+
+
+def guitar_lesson(source: str, title: str | None = None, artist: str = "",
+                  style: str = "auto") -> Path:
+    """Make the guitar lesson player (guitar.html) plus guitar.mid / guitar.mp3.
+
+    style: "auto" picks open-position or lead fingering passage by passage;
+    "open" or "lead" uses one for the whole song."""
+    wav, song_dir = _prepare(source)
+    title = title or wav.stem
+    stem = song_dir / "guitar.wav"
+
+    notes_file = song_dir / "guitar_notes.json"
+    if notes_file.exists():
+        notes = [Note(**n) for n in json.loads(notes_file.read_text())["notes"]]
+    else:
+        notes = transcribe_guitar(stem)
+        notes_file.write_text(json.dumps({"notes": [asdict(n) for n in notes]}))
+    notes = merge_false_repeats(keep_plucked_notes(join_bends(notes), stem), stem)
+
+    fretting, capo_scores = best_fretting(notes, style=style)
+    mark_legato(fretting.notes, pick_attacks(stem))
+    top = sorted(capo_scores.items(), key=lambda kv: kv[1])[:3]
+    print(f"Tuning shift {fretting.tuning_shift}, capo {fretting.capo} (best: "
+          + ", ".join(f"tuning {s:+d} capo {c} = {v:.0f}" for (s, c), v in top) + ")")
+    beats, downbeats = _beats(wav, song_dir)
+    chords = tidy_chords(detect_chords(notes, beats, song_dir / "bass.wav"),
+                         float(np.median(np.diff(beats))))
+    print(f"Used standard chord-shape fingers for "
+          f"{apply_shape_fingers(fretting.notes, chords, fretting.capo + fretting.tuning_shift)} notes")
+
+    import pretty_midi
+    pm = pretty_midi.PrettyMIDI()
+    inst = pretty_midi.Instrument(program=25)  # steel-string acoustic
+    inst.notes = [pretty_midi.Note(velocity=n.velocity, pitch=n.pitch, start=n.start,
+                                   end=max(n.end, n.start + 0.25)) for n in fretting.notes]
+    pm.instruments.append(inst)
+    pm.write(str(song_dir / "guitar.mid"))
+    to_mp3(midi_to_wav_array(song_dir / "guitar.mid", program=25), song_dir / "guitar.mp3")
+
+    video = song_dir / "video.mp4"
+    try:
+        fetch_video(wav.stem, video)
+    except Exception as e:  # not a YouTube song, or video unavailable
+        print(f"No video ({e}); the player will use the audio only")
+        to_mp3(wav, song_dir / "song.mp3")
+        video = song_dir / "song.mp3"
+    offset = media_offset(wav, video)
+    print(f"Video sound is {offset * 1000:+.0f} ms from the transcribed audio")
+    out = build_player(song_dir / "guitar.html", title, artist, video.name, fretting,
+                       chords, beats.tolist(), downbeats.tolist(), offset)
+    print(f"Wrote {out}")
+    return out
+
+
+def piano_score(source: str, title: str | None = None) -> Path:
+    """`source` is a YouTube link, a yt-dlp search, or a local audio file."""
+    wav = Path(source) if Path(source).exists() else None
+    if wav is None:
+        wav = fetch_audio(source, WORK)
+    song_dir = WORK / wav.stem
+    title = title or wav.stem
+
+    stem = song_dir / "piano.wav"
+    if not stem.exists():
+        separate(wav, song_dir)
+
+    notes_file = song_dir / "piano_notes.json"
+    if notes_file.exists():
+        notes = [Note(**n) for n in json.loads(notes_file.read_text())]
+    else:
+        notes, _ = transcribe_piano(stem, song_dir / "piano_raw.mid")
+        notes_file.write_text(json.dumps([asdict(n) for n in notes]))
+    pedals = pedals_from_midi(song_dir / "piano_raw.mid")
+    notes = keep_real_attacks(notes, stem)
+    notes = merge_false_repeats(notes, stem)
+
+    beats_file = song_dir / "beats.json"
+    if beats_file.exists():
+        beats = np.asarray(json.loads(beats_file.read_text())["beats"])
+    else:
+        beats, downbeats = track_beats(wav)
+        beats_file.write_text(json.dumps({"beats": beats.tolist(),
+                                          "downbeats": downbeats.tolist()}))
+
+    beats = steady_beats(beats, stem)
+    score, placed, grid = build_score(notes, beats, title, pedals)
+    xml = Path(score.write("musicxml", fp=str(song_dir / "piano.musicxml")))
+    # MIDI and MP3 play the written notes, but timed to the real performance's
+    # beats, so they line up with the original recording.
+    midi = write_performance_midi(placed, grid, song_dir / "piano.mid", pedals)
+    to_mp3(midi_to_wav_array(midi), song_dir / "piano.mp3")
+    html = render_html(xml, song_dir / "piano.html", title)
+    print(f"Wrote {xml}, {midi}, piano.mp3 and {html}")
+    return html
+
+
+if __name__ == "__main__":
+    import sys
+
+    # usage: python -m earshot.pipeline [piano|guitar] <link or wav> [title] [artist]
+    #        [--style auto|open|lead]   (guitar only)
+    args = sys.argv[1:]
+    style = "auto"
+    if "--style" in args:
+        i = args.index("--style")
+        style = args[i + 1]
+        del args[i:i + 2]
+        if style not in ("auto", "open", "lead"):
+            sys.exit("--style must be auto, open or lead")
+    kind = args.pop(0) if args[0] in ("piano", "guitar") else "piano"
+    src, rest = args[0], args[1:]
+    if kind == "guitar":
+        guitar_lesson(src, *rest, style=style)
+    else:
+        piano_score(src, *rest[:1])

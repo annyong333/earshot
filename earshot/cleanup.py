@@ -1,0 +1,100 @@
+"""Fix a common transcription mistake: one long ringing note heard as many taps.
+
+Under the sustain pedal, the piano model often chops a single held note into a
+string of quick re-strikes of the same key. A real re-strike makes the sound at
+that pitch jump up suddenly; a ringing note just decays. So for each suspected
+repeat we measure the jump in loudness at the note's pitch (from a constant-Q
+spectrogram, i.e. one bin per third of a semitone) and merge the repeat into the
+previous note when there is no real jump.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+
+from earshot.piano import Note
+
+HOP = 256
+BINS_PER_SEMITONE = 3
+LOWEST = 21  # A0
+
+
+def _pitch_db(wav_path: Path) -> tuple[np.ndarray, float]:
+    import librosa
+
+    y, sr = sf.read(str(wav_path), dtype="float32", always_2d=True)
+    y = y.mean(axis=1)
+    cqt = np.abs(librosa.cqt(y, sr=sr, hop_length=HOP, fmin=librosa.midi_to_hz(LOWEST),
+                             n_bins=88 * BINS_PER_SEMITONE,
+                             bins_per_octave=12 * BINS_PER_SEMITONE))
+    return librosa.amplitude_to_db(cqt, ref=np.max), sr / HOP
+
+
+def _rise(db: np.ndarray, fps: float, pitch: int, t: float) -> float:
+    """Loudness jump (dB) at `pitch` around time `t`: fundamental + 2nd harmonic."""
+    base = BINS_PER_SEMITONE * (pitch - LOWEST)
+    rows = [base, base + 1, base + 2]
+    harmonic = BINS_PER_SEMITONE * (pitch + 12 - LOWEST) + 1
+    if harmonic < db.shape[0]:
+        rows.append(harmonic)
+    f = int(t * fps)
+    before = db[rows, max(f - int(0.10 * fps), 0):max(f - int(0.02 * fps), 1)].mean()
+    after = db[rows, f:f + int(0.08 * fps)].max(axis=1).mean()
+    return float(after - before)
+
+
+def merge_false_repeats(notes: list[Note], wav_path: Path, small_rise: float = 3.0,
+                        quick_rise: float = 6.0, quick_gap: float = 0.2) -> list[Note]:
+    """Merge re-strikes that show no real jump in loudness into the previous note."""
+    db, fps = _pitch_db(wav_path)
+    out: list[Note] = []
+    sounding: dict[int, Note] = {}  # pitch -> the note we're keeping
+    for n in sorted(notes, key=lambda n: n.start):
+        prev = sounding.get(n.pitch)
+        if prev is not None and n.start - prev.end < 0.05:
+            rise = _rise(db, fps, n.pitch, n.start)
+            gap = n.start - prev.start
+            if rise < small_rise or (rise < quick_rise and gap < quick_gap):
+                prev.end = max(prev.end, n.end)  # keep ringing instead of re-striking
+                continue
+        kept = replace(n)
+        out.append(kept)
+        sounding[n.pitch] = kept
+    print(f"Merged {len(notes) - len(out)} false re-strikes; {len(out)} notes remain")
+    return out
+
+
+def keep_real_attacks(notes: list[Note], wav_path: Path, max_offset: float = 0.06,
+                      sensitivity: float = 0.1, relative_loudness: float = 0.6,
+                      neighbourhood: float = 0.75) -> list[Note]:
+    """Keep only notes that a key press could have made.
+
+    The piano model reports many notes that were never struck: echoes of real
+    notes ringing under the pedal, and leftovers of other instruments. Two tests:
+    1. The note must line up (within `max_offset` s) with an attack found in
+       the audio itself, the sudden burst of sound a piano hammer makes.
+    2. It must not be far quieter than the loudest note struck around the same
+       moment (within `neighbourhood` s), since echoes are much softer.
+    Tuned on Passenger Seat 1:13-1:17, where 4 real chords became 61 notes.
+    """
+    import librosa
+
+    y, sr = sf.read(str(wav_path), dtype="float32", always_2d=True)
+    env = librosa.onset.onset_strength(y=y.mean(axis=1), sr=sr, hop_length=HOP)
+    attacks = librosa.onset.onset_detect(onset_envelope=env, sr=sr, hop_length=HOP,
+                                         units="time", delta=sensitivity)
+    starts = np.array([n.start for n in notes])
+    vels = np.array([n.velocity for n in notes])
+    keep = []
+    for n in notes:
+        if len(attacks) == 0 or np.min(np.abs(attacks - n.start)) > max_offset:
+            continue
+        local_max = vels[np.abs(starts - n.start) <= neighbourhood].max()
+        if n.velocity < relative_loudness * local_max:
+            continue
+        keep.append(n)
+    print(f"Kept {len(keep)} of {len(notes)} notes that match a real key press")
+    return keep
