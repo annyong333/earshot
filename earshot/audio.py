@@ -78,3 +78,26 @@ if __name__ == "__main__":
 
     midi = Path(sys.argv[1])
     print(to_mp3(midi_to_wav_array(midi), midi.with_suffix(".mp3")))
+
+
+def media_offset(reference_wav: Path, media: Path, seconds: float = 40.0) -> float:
+    """How many seconds later the music happens in `media` than in
+    `reference_wav` (negative = earlier). The video is a separate download,
+    so its sound can start slightly earlier or later than the audio we
+    transcribed; the player corrects for this."""
+    import librosa
+
+    sr, hop = 22050, 256
+    raw = subprocess.run(
+        [imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-i", str(media),
+         "-t", str(seconds), "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"],
+        capture_output=True, check=True).stdout
+    b = np.frombuffer(raw, dtype=np.float32)
+    a, _ = librosa.load(str(reference_wav), sr=sr, mono=True, duration=seconds)
+    ea = librosa.onset.onset_strength(y=a, sr=sr, hop_length=hop)
+    eb = librosa.onset.onset_strength(y=b, sr=sr, hop_length=hop)
+    n = min(len(ea), len(eb))
+    ea, eb = ea[:n] - ea[:n].mean(), eb[:n] - eb[:n].mean()
+    corr = np.correlate(eb, ea, mode="full")
+    lag = int(np.argmax(corr)) - (n - 1)
+    return lag * hop / sr

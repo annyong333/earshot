@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from earshot.audio import midi_to_wav_array, to_mp3
+from earshot.audio import media_offset, midi_to_wav_array, to_mp3
 from earshot.cleanup import keep_real_attacks, merge_false_repeats
 from earshot.beats import steady_beats, track_beats
 from earshot.chords import detect_chords
@@ -79,8 +79,10 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "") -> Pa
         print(f"No video ({e}); the player will use the audio only")
         to_mp3(wav, song_dir / "song.mp3")
         video = song_dir / "song.mp3"
+    offset = media_offset(wav, video)
+    print(f"Video sound is {offset * 1000:+.0f} ms from the transcribed audio")
     out = build_player(song_dir / "guitar.html", title, artist, video.name, fretting,
-                       chords, beats.tolist(), downbeats.tolist())
+                       chords, beats.tolist(), downbeats.tolist(), offset)
     print(f"Wrote {out}")
     return out
 
@@ -130,8 +132,10 @@ def piano_score(source: str, title: str | None = None) -> Path:
 if __name__ == "__main__":
     import sys
 
-    # usage: python -m earshot.pipeline piano|guitar <link or wav> [title] [artist]
-    kind, src, rest = sys.argv[1], sys.argv[2], sys.argv[3:]
+    # usage: python -m earshot.pipeline [piano|guitar] <link or wav> [title] [artist]
+    args = sys.argv[1:]
+    kind = args.pop(0) if args[0] in ("piano", "guitar") else "piano"
+    src, rest = args[0], args[1:]
     if kind == "guitar":
         guitar_lesson(src, *rest)
     else:

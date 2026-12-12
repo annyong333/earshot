@@ -177,16 +177,40 @@ def fret_song(notes: list[Note], capo: int, tuning_shift: int = 0) -> Fretting:
 
 
 def assign_fingers(tab: list[TabNote], window: float = 1.0) -> None:
-    """Index finger sits at the lowest fret used nearby; each fret above it
-    gets the next finger (one finger per fret)."""
+    """One finger per fret, as guitar teachers describe it.
+
+    - Open position (everything nearby at fret 4 or lower): fret 1 is the
+      index finger, fret 2 the middle, and so on.
+    - Higher up: the index finger sits at the lowest fret used nearby.
+    - Within one chord, two strings only share a finger when it is the index
+      finger laying flat across them (a barre); otherwise the note on the
+      thinner string moves to the next finger.
+    """
     for n in tab:
         if n.fret == 0:
             n.finger = 0
             continue
         near = [m.fret for m in tab if m.fret > 0 and abs(m.start - n.start) <= window
                 and abs(m.fret - n.fret) <= 3]
-        base = max(min(near), n.fret - 3)
-        n.finger = n.fret - base + 1
+        if max(near) <= 4:
+            n.finger = n.fret
+        else:
+            base = max(min(near), n.fret - 3)
+            n.finger = n.fret - base + 1
+
+    chords: list[list[TabNote]] = []
+    for n in sorted(tab, key=lambda n: n.start):
+        if chords and n.start - chords[-1][0].start < CHORD_GAP:
+            chords[-1].append(n)
+        else:
+            chords.append([n])
+    for chord in chords:
+        used: dict[int, int] = {}   # finger -> fret it is pressing
+        for n in sorted((n for n in chord if n.fret > 0), key=lambda n: (n.fret, -n.string)):
+            while n.finger in used and not (n.finger == 1 and used[1] == n.fret) \
+                    and n.finger < 4:
+                n.finger += 1
+            used.setdefault(n.finger, n.fret)
 
 
 def guess_tuning_shift(notes: list[Note]) -> int:

@@ -17,15 +17,17 @@ def _ordinal(n: int) -> str:
 
 
 def build_player(out: Path, title: str, artist: str, video: str, fretting: Fretting,
-                 chords: list[Chord], beats: list[float], downbeats: list[float]) -> Path:
+                 chords: list[Chord], beats: list[float], downbeats: list[float],
+                 video_offset: float = 0.0) -> Path:
     capo, shift = fretting.capo, fretting.tuning_shift
     data = {
         "title": title, "artist": artist, "video": video,
+        "offset": round(video_offset, 3),   # seconds the video's sound runs late
         "capo": capo,
         "capoText": f"{_ordinal(capo)} fret" if capo else "None",
         "tuning": TUNING_NAMES.get(shift, f"{shift:+d} semitones"),
         "notes": [[round(n.start, 3), round(n.end, 3), n.string, n.fret, n.finger]
-                  for n in fretting.notes],
+                  for n in sorted(fretting.notes, key=lambda n: (n.start, -n.string))],
         "chords": [[round(c.start, 3), round(c.end, 3), c.name(capo + shift), c.name()]
                    for c in chords],
         "downbeats": [round(b, 3) for b in downbeats],
@@ -291,7 +293,7 @@ document.getElementById("tab").addEventListener("click", e => {
 document.addEventListener("keydown", e => { if (e.code === "Space") { e.preventDefault(); playBtn.click(); } });
 
 function frame() {
-  const t = video.currentTime || 0;
+  const t = (video.currentTime || 0) - D.offset;
   updateCard(t); drawNeck(t); drawTab(t);
   document.getElementById("time").textContent = `${fmt(t)} / ${fmt(video.duration || 0)}`;
   requestAnimationFrame(frame);
