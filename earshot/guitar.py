@@ -16,14 +16,8 @@ from earshot.piano import Note
 
 logging.getLogger().setLevel(logging.ERROR)  # Basic Pitch warns about missing TF
 
-SR = 22050
+SPARSE_NOTES_PER_SECOND = 3.0
 LOW_SPLIT = 55  # G3: notes below this get the gentler low-note pluck test
-
-
-def tuning_offset(wav: Path) -> float:
-    """How far the recording sits from concert pitch, in semitones (-0.5..0.5)."""
-    y, sr = librosa.load(str(wav), sr=SR, mono=True)
-    return float(librosa.estimate_tuning(y=y, sr=sr, bins_per_octave=36))
 
 
 def read_bends(bends: list[int] | None) -> tuple[float, bool]:
@@ -66,8 +60,6 @@ def keep_plucked_notes(notes: list[Note], wav: Path, min_rise: float = 6.0,
     in the whole track within 0.1 s, or a smaller jump at its own pitch), as
     long as it rings for at least an eighth of a second.
     """
-    import librosa
-
     from earshot.cleanup import HOP, _pitch_db, _rise
 
     y, sr = sf.read(str(wav), dtype="float32", always_2d=True)
@@ -92,34 +84,40 @@ def keep_plucked_notes(notes: list[Note], wav: Path, min_rise: float = 6.0,
     return keep
 
 
-def transcribe_guitar(wav: Path, work_dir: Path, onset_threshold: float = 0.5,
-                      frame_threshold: float = 0.3) -> tuple[list[Note], float]:
-    """Return the notes heard in `wav` and the tuning offset that was removed.
+def transcribe_guitar(wav: Path, onset_threshold: float = 0.5,
+                      frame_threshold: float = 0.3) -> list[Note]:
+    """Return the notes heard in `wav`.
 
-    If the recording is tuned a fraction of a semitone away from concert pitch,
-    it is nudged back first, so notes are not rounded to the wrong pitch.
+    The audio is used exactly as recorded. (An earlier version nudged
+    slightly off-pitch recordings back to concert pitch first, but that
+    smeared the start of every note and lost a third of them; the detector
+    already copes with small tuning differences by itself.)
     """
     from basic_pitch import FilenameSuffix, build_icassp_2022_model_path
     from basic_pitch.inference import predict
 
-    offset = tuning_offset(wav)
     source = wav
-    if abs(offset) > 0.15:
-        y, sr = librosa.load(str(wav), sr=SR, mono=True)
-        y = librosa.effects.pitch_shift(y, sr=sr, n_steps=-offset)
-        source = work_dir / "guitar_tuned.wav"
-        sf.write(str(source), y, sr)
 
-    _, _, events = predict(
-        str(source), build_icassp_2022_model_path(FilenameSuffix.onnx),
-        onset_threshold=onset_threshold, frame_threshold=frame_threshold,
-        minimum_note_length=60, minimum_frequency=75, maximum_frequency=1400,
-        melodia_trick=True)
+    def run(onset: float, frame: float):
+        return predict(
+            str(source), build_icassp_2022_model_path(FilenameSuffix.onnx),
+            onset_threshold=onset, frame_threshold=frame,
+            minimum_note_length=60, minimum_frequency=75, maximum_frequency=1400,
+            melodia_trick=True)[2]
+
+    events = run(onset_threshold, frame_threshold)
+    seconds = sf.info(str(source)).duration
+    if len(events) < SPARSE_NOTES_PER_SECOND * seconds:
+        # Distortion and effects soften the start of each note, so the
+        # detector misses many; listen more sensitively. The pluck test
+        # afterwards throws out what is not real.
+        print(f"Only {len(events)} notes in {seconds:.0f} s; listening more closely")
+        events = run(onset_threshold - 0.1, frame_threshold - 0.05)
     notes = []
     for s, e, p, a, bends in events:
         bend, vibrato = read_bends(bends)
         notes.append(Note(int(p), float(s), float(e), int(min(127, max(1, a * 127))),
                           bend, vibrato))
     notes.sort(key=lambda n: (n.start, n.pitch))
-    return notes, offset
+    return notes
 

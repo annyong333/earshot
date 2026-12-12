@@ -77,13 +77,20 @@ def bass_stem_chroma(bass_wav: Path, edges: np.ndarray) -> np.ndarray:
     cqt = np.abs(librosa.cqt(y, sr=sr, fmin=librosa.note_to_hz("E1"), n_bins=36,
                              bins_per_octave=12, hop_length=hop))
     frames = librosa.time_to_frames(edges, sr=sr, hop_length=hop)
+    rms = librosa.feature.rms(y=y, hop_length=hop)[0]
     out = np.zeros((len(edges) - 1, 12))
+    level = np.zeros(len(edges) - 1)
     for i, (a, b) in enumerate(zip(frames[:-1], frames[1:])):
         spec = cqt[:, a:max(b, a + 1)].mean(1)
         for k, v in enumerate(spec):
             out[i, (4 + k) % 12] += v       # bin 0 is E
         out[i] /= out[i].max() + 1e-9
-    return out
+        level[i] = rms[a:max(b, a + 1)].mean()
+    # How much to trust each beat: 0 when the bass is silent (a song's intro
+    # often has none), rising to 1 once it plays near its usual loudness.
+    db = 20 * np.log10(level / (np.percentile(level, 90) + 1e-12) + 1e-12)
+    presence = np.clip((db + 30) / 15, 0, 1)
+    return out * presence[:, None]
 
 
 def detect_chords(notes: list[Note], beats: np.ndarray, bass_wav: Path | None = None,

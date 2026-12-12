@@ -220,31 +220,29 @@ def assign_fingers(tab: list[TabNote], window: float = 1.0) -> None:
             used.setdefault(n.finger, n.fret)
 
 
-def guess_tuning_shift(notes: list[Note]) -> int:
-    """Notes below the open low E mean the guitar is tuned down."""
-    solid = [n.pitch for n in notes if n.end - n.start > 0.15 and n.velocity > 40]
-    if not solid:
-        return 0
-    low = sorted(solid)[max(0, len(solid) // 200)]  # ignore the odd stray note
-    return -min(2, max(0, STANDARD[0] - low))
+# Tuning a half step down (Hendrix, Stevie Ray Vaughan, Nirvana...) is common;
+# a whole step down is rarer, so it has to fit clearly better to be chosen.
+TUNING_PENALTY = {0: 0.0, -1: 0.02, -2: 0.06}   # per note
 
 
 def best_fretting(notes: list[Note], max_capo: int = 7,
-                  capo_penalty: float = 0.02) -> tuple[Fretting, dict[int, float]]:
-    """Try every capo position and keep the one that is easiest to play.
+                  capo_penalty: float = 0.02) -> tuple[Fretting, dict[tuple[int, int], float]]:
+    """Try every tuning (standard, half step down, whole step down) and every
+    capo position, and keep the combination that is easiest to play.
 
-    The penalty is per note, per capo fret, so a capo has to genuinely help
-    (e.g. turn awkward barre chords into open chords) to be chosen.
+    The penalties are per note, per capo fret or tuning step, so a capo or a
+    lower tuning has to genuinely help (e.g. turn awkward barre chords into
+    open chords, or make the lowest notes reachable) to be chosen.
     """
-    shift = guess_tuning_shift(notes)
     results = {}
     best = None
-    for capo in range(max_capo + 1):
-        f = fret_song(notes, capo, shift)
-        score = f.cost + capo_penalty * capo * len(notes)
-        results[capo] = score
-        if best is None or score < best[0]:
-            best = (score, f)
+    for shift, tune_cost in TUNING_PENALTY.items():
+        for capo in range(max_capo + 1):
+            f = fret_song(notes, capo, shift)
+            score = f.cost + (capo_penalty * capo + tune_cost) * len(notes)
+            results[(shift, capo)] = score
+            if best is None or score < best[0]:
+                best = (score, f)
     return best[1], results
 
 

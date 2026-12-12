@@ -65,13 +65,15 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "") -> Pa
     if notes_file.exists():
         notes = [Note(**n) for n in json.loads(notes_file.read_text())["notes"]]
     else:
-        notes, offset = transcribe_guitar(stem, song_dir)
-        notes_file.write_text(json.dumps({"offset": offset, "notes": [asdict(n) for n in notes]}))
+        notes = transcribe_guitar(stem)
+        notes_file.write_text(json.dumps({"notes": [asdict(n) for n in notes]}))
     notes = merge_false_repeats(keep_plucked_notes(notes, stem), stem)
 
     fretting, capo_scores = best_fretting(notes)
     mark_legato(fretting.notes, pick_attacks(stem))
-    print(f"Capo {fretting.capo} (scores {', '.join(f'{k}: {v:.0f}' for k, v in capo_scores.items())})")
+    top = sorted(capo_scores.items(), key=lambda kv: kv[1])[:3]
+    print(f"Tuning shift {fretting.tuning_shift}, capo {fretting.capo} (best: "
+          + ", ".join(f"tuning {s:+d} capo {c} = {v:.0f}" for (s, c), v in top) + ")")
     beats, downbeats = _beats(wav, song_dir)
     chords = tidy_chords(detect_chords(notes, beats, song_dir / "bass.wav"),
                          float(np.median(np.diff(beats))))
