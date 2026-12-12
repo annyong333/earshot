@@ -109,6 +109,8 @@ def candidates(event: list[Note], open_strings: list[int]):
     for n in event:
         opts = [(s, n.pitch - o, n) for s, o in enumerate(open_strings)
                 if 0 <= n.pitch - o <= MAX_FRET]
+        if n.bend or n.vibrato:  # a bent or shaken note needs a finger on it
+            opts = [o for o in opts if o[1] > 0] or opts
         if not opts:
             opts = [None]
             skip = UNPLAYABLE
