@@ -3,8 +3,9 @@
 Most notes can be played in several places (the same E sounds on five
 strings). We pick positions a real hand would use:
 - a chord never puts two notes on one string, and fits under the fingers;
-- the hand stays in one area instead of jumping around;
-- open strings and low positions are preferred;
+- the hand stays in one area instead of jumping around (plucking an open
+  string does not move it);
+- lower positions are slightly preferred;
 - a note that is still ringing is not cut off by reusing its string.
 This is solved for the whole song at once (dynamic programming), for every
 capo position, and the capo that gives the easiest playing wins.
@@ -12,6 +13,7 @@ capo position, and the capo that gives the easiest playing wins.
 from __future__ import annotations
 
 import itertools
+from collections import Counter
 from dataclasses import dataclass
 
 import numpy as np
@@ -67,8 +69,22 @@ def _shape_cost(frets: list[int]) -> float | None:
     span = max(fretted) - min(fretted)
     if span > MAX_SPAN:
         return None
-    return 0.08 * sum(fretted) / len(fretted) + (0.6 if span == MAX_SPAN else 0.0) \
-        + 0.15 * max(0, len(fretted) - 4)
+    return WEIGHTS["height"] * sum(fretted) / len(fretted) \
+        + (WEIGHTS["wide_stretch"] if span == MAX_SPAN else 0.0) \
+        + WEIGHTS["many_fingers"] * max(0, len(fretted) - 4)
+
+
+# How much each kind of awkwardness costs. Chosen by scoring against
+# published tabs of Fast Car and Little Wing (tools/bench_fretting.py): the best
+# Little Wing result that does not make Fast Car any worse.
+WEIGHTS = {
+    "height": 0.04,        # per fret of hand height: low positions are a bit easier
+    "move": 0.2,           # per fret the hand moves between notes
+    "ring": 1.0,           # cutting off a string that is still ringing
+    "wide_stretch": 0.6,   # a chord spanning the full four frets
+    "many_fingers": 0.15,  # each fretted note beyond four in one chord
+    "open": 0.0,           # each open string played
+}
 
 
 UNPLAYABLE = 10.0    # cost of leaving out a note that cannot be reached at all
@@ -117,17 +133,27 @@ def candidates(event: list[Note], open_strings: list[int]):
         lowest = next((o[0] for o, _ in options if o[0] is not None), None)
         out.append((UNPLAYABLE * len(event), [lowest] if lowest else []))
     out.sort(key=lambda c: c[0])
-    return out[:MAX_CANDIDATES]
+    # Keep the best few fingerings at every hand position, not just the
+    # cheapest overall (which would always be the ones lowest on the neck),
+    # so the whole-song choice can still pick a higher position.
+    kept, per_position = [], Counter()
+    for cost, played in out:
+        pos = _position(played)
+        key = -1 if pos is None else int(round(pos))
+        if per_position[key] < PER_POSITION:
+            kept.append((cost, played))
+            per_position[key] += 1
+    return kept[:MAX_CANDIDATES]
 
 
-OPEN_POSITION = 1.5  # where the hand sits when only open strings are played
+OPEN_POSITION = 1.5  # where the hand starts if a song begins on open strings
+PER_POSITION = 4
 
 
-def _position(combo) -> float:
-    """Rough fret the hand is at for this shape. Open strings count as the
-    first position, so leaving them for the top of the neck is not free."""
+def _position(combo) -> float | None:
+    """Rough fret the hand is at for this shape (None: only open strings)."""
     fretted = [c[1] for c in combo if c[1] > 0]
-    return sum(fretted) / len(fretted) if fretted else OPEN_POSITION
+    return sum(fretted) / len(fretted) if fretted else None
 
 
 def fret_song(notes: list[Note], capo: int, tuning_shift: int = 0) -> Fretting:
@@ -137,33 +163,41 @@ def fret_song(notes: list[Note], capo: int, tuning_shift: int = 0) -> Fretting:
 
     # Viterbi: best total cost ending in each candidate of each event
     INF = float("inf")
+    # Each state also remembers where the hand is. Playing only open strings
+    # leaves the hand where it was (a player at the 7th fret can still pluck
+    # an open string), so the position is carried over from the best
+    # previous state.
     prev_cost: list[float] = []
+    prev_hand: list[float] = []
     back: list[list[int]] = []
     prev_layer = None
     for ev, cands in layers:
-        costs, ptrs = [], []
+        costs, ptrs, hands = [], [], []
         for c_cost, combo in cands:
+            c_cost += WEIGHTS["open"] * sum(1 for c in combo if c[1] == 0)
+            pos = _position(combo)
             if prev_layer is None:
                 costs.append(c_cost)
                 ptrs.append(-1)
+                hands.append(OPEN_POSITION if pos is None else pos)
                 continue
             p_ev, p_cands = prev_layer
             best, arg = INF, 0
-            pos = _position(combo)
             for pi, (_, p_combo) in enumerate(p_cands):
                 t = prev_cost[pi]
-                p_pos = _position(p_combo)
-                t += 0.35 * abs(pos - p_pos)
+                if pos is not None:
+                    t += WEIGHTS["move"] * abs(pos - prev_hand[pi])
                 # cutting off a note that is still ringing
                 ringing = {s: f for s, f, n in p_combo if n.end > ev[0].start + 0.05}
                 for s, f, _ in combo:
                     if s in ringing and ringing[s] != f:
-                        t += 0.5
+                        t += WEIGHTS["ring"]
                 if t < best:
                     best, arg = t, pi
             costs.append(best + c_cost)
             ptrs.append(arg)
-        prev_cost, prev_layer = costs, (ev, cands)
+            hands.append(prev_hand[arg] if pos is None else pos)
+        prev_cost, prev_hand, prev_layer = costs, hands, (ev, cands)
         back.append(ptrs)
 
     # walk back the best path
