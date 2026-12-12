@@ -92,7 +92,12 @@ def clean_title(title: str, artist: str) -> str:
         head, tail = t.split(" - ", 1)
         if artist and head.lower() in artist.lower():
             t = tail
-    return t.strip() or title
+    t = t.strip()
+    # 'Tom Waits - "Grapefruit Moon"': drop quote marks wrapped around the whole title
+    for open_, close in (('"', '"'), ("“", "”"), ("'", "'"), ("‘", "’")):
+        if len(t) > 2 and t.startswith(open_) and t.endswith(close):
+            t = t[1:-1].strip()
+    return t or title
 
 
 def run_pipeline(kind: str, song: dict) -> None:
