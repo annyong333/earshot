@@ -98,9 +98,13 @@ def detect_chords(notes: list[Note], beats: np.ndarray, bass_wav: Path | None = 
         c = chroma[i]
         if c.sum() == 0:
             continue
+        present = c / c.max() >= 0.2   # notes clearly played in this beat
         c = c / np.linalg.norm(c)
         bnorm = bass[i] / (bass[i].sum() + 1e-9)
         for j, (root, q, t) in enumerate(temps):
+            # "sus" means the third is left out; if it is played, it is not sus
+            if q.startswith("sus") and (present[(root + 3) % 12] or present[(root + 4) % 12]):
+                continue
             score[i, j] = c @ t + 0.25 * bnorm[root] + PRIOR[q]
             if stem_bass is not None:
                 score[i, j] += bass_weight * (stem_bass[i, root] - stem_bass[i].mean())

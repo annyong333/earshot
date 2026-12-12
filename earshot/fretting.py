@@ -249,7 +249,8 @@ def best_fretting(notes: list[Note], max_capo: int = 7,
 
 
 def mark_legato(tab: list[TabNote], attacks: np.ndarray, max_gap: float = 0.08,
-                max_interval: float = 0.6, pick_window: float = 0.05) -> None:
+                max_interval: float = 0.6, pick_window: float = 0.05,
+                majority: float = 0.6) -> None:
     """Find notes played by the fretting hand alone.
 
     A note counts as legato when the same string was already sounding just
@@ -257,9 +258,15 @@ def mark_legato(tab: list[TabNote], attacks: np.ndarray, max_gap: float = 0.08,
     - up to 4 frets higher: hammer-on ("h");
     - up to 4 frets lower: pull-off ("p");
     - a bigger move: slide ("/" up, "\\" down).
+
+    Songs repeat their riffs, so the same move (same string, same frets) is
+    marked the same way everywhere: if most of its appearances look legato,
+    all of them are marked. This covers the times a bass note plucked at the
+    same moment hides the missing pick attack.
     """
     attacks = np.asarray(attacks)
     last: dict[int, TabNote] = {}
+    moves: dict[tuple[int, int, int], list[TabNote]] = {}
     for n in sorted(tab, key=lambda n: n.start):
         prev = last.get(n.string)
         last[n.string] = n
@@ -267,10 +274,21 @@ def mark_legato(tab: list[TabNote], attacks: np.ndarray, max_gap: float = 0.08,
             continue
         if prev.end < n.start - max_gap or n.start - prev.start > max_interval:
             continue
+        if n.bend and prev.fret < n.fret:
+            n.bend = 0.0   # the pitch rise was the move up from the previous fret
+        moves.setdefault((n.string, prev.fret, n.fret), []).append(n)
         if len(attacks) and np.min(np.abs(attacks - n.start)) <= pick_window:
             continue   # it was picked
-        step = n.fret - prev.fret
-        if abs(step) <= 4:
-            n.technique = "h" if step > 0 else "p"
-        else:
-            n.technique = "/" if step > 0 else "\\"
+        n.technique = _legato_mark(n.fret - prev.fret)
+
+    for (string, a, b), group in moves.items():
+        marked = sum(1 for n in group if n.technique)
+        if len(group) >= 3 and marked / len(group) >= majority:
+            for n in group:
+                n.technique = _legato_mark(b - a)
+
+
+def _legato_mark(step: int) -> str:
+    if abs(step) <= 4:
+        return "h" if step > 0 else "p"
+    return "/" if step > 0 else "\\"

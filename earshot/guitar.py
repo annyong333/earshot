@@ -17,7 +17,7 @@ from earshot.piano import Note
 logging.getLogger().setLevel(logging.ERROR)  # Basic Pitch warns about missing TF
 
 SR = 22050
-LOW_SPLIT = 52  # E3: below this, a note's attack is judged from the whole track
+LOW_SPLIT = 55  # G3: notes below this get the gentler low-note pluck test
 
 
 def tuning_offset(wav: Path) -> float:
@@ -50,7 +50,8 @@ def read_bends(bends: list[int] | None) -> tuple[float, bool]:
 
 def keep_plucked_notes(notes: list[Note], wav: Path, min_rise: float = 6.0,
                        quiet_rise: float = 9.0, relative_loudness: float = 0.6,
-                       neighbourhood: float = 0.75) -> list[Note]:
+                       neighbourhood: float = 0.75, low_rise: float = 4.0,
+                       low_attack_window: float = 0.1, low_min_length: float = 0.12) -> list[Note]:
     """Keep notes whose own pitch suddenly gets louder when they start.
 
     Picking a string, or hammering a finger onto it, makes that pitch jump in
@@ -60,24 +61,29 @@ def keep_plucked_notes(notes: list[Note], wav: Path, min_rise: float = 6.0,
     a soft pluck under a loud one is still found.
     Notes much quieter than their neighbours need a bigger jump.
 
-    Low notes (below E3) are too slow to measure this way, so for them the
-    whole track's attacks are used instead, as for the piano.
+    Low notes (below G3) build up slowly, so neither test alone is reliable
+    for them. A low note is kept if it shows either sign of a pluck (an attack
+    in the whole track within 0.1 s, or a smaller jump at its own pitch), as
+    long as it rings for at least an eighth of a second.
     """
-    from earshot.cleanup import _pitch_db, _rise, keep_real_attacks
+    import librosa
 
-    low_ok = {id(n) for n in keep_real_attacks([n for n in notes if n.pitch < LOW_SPLIT], wav,
-                                               relative_loudness=relative_loudness,
-                                               neighbourhood=neighbourhood)} if notes else set()
+    from earshot.cleanup import HOP, _pitch_db, _rise
+
+    y, sr = sf.read(str(wav), dtype="float32", always_2d=True)
+    attacks = librosa.onset.onset_detect(y=y.mean(axis=1), sr=sr, hop_length=HOP,
+                                         units="time", delta=0.1)
     db, fps = _pitch_db(wav)
     starts = np.array([n.start for n in notes])
     vels = np.array([n.velocity for n in notes])
     keep = []
     for n in notes:
+        rise = _rise(db, fps, n.pitch, n.start)
         if n.pitch < LOW_SPLIT:
-            if id(n) in low_ok:
+            picked = len(attacks) and np.min(np.abs(attacks - n.start)) <= low_attack_window
+            if (picked or rise >= low_rise) and n.end - n.start >= low_min_length:
                 keep.append(n)
             continue
-        rise = _rise(db, fps, n.pitch, n.start)
         local_max = vels[np.abs(starts - n.start) <= neighbourhood].max()
         need = quiet_rise if n.velocity < relative_loudness * local_max else min_rise
         if rise >= need:

@@ -20,7 +20,10 @@ def _join(items: list[str]) -> str:
 def chord_tip(chord: Chord, shape: str, notes: list[TabNote]) -> tuple[str, str]:
     """(heading, tip) for one chord span."""
     fretted = Counter((n.finger, n.string, n.fret) for n in notes if n.fret > 0)
-    opens = sorted({n.string for n in notes if n.fret == 0}, reverse=True)
+    fretted_strings = {n.string for n in notes if n.fret > 0}
+    # only strings that ring open the whole time; a string that is also
+    # fretted is described by its move instead
+    opens = sorted({n.string for n in notes if n.fret == 0} - fretted_strings, reverse=True)
     parts = []
     if fretted:
         placed = sorted(fretted, key=lambda k: -k[1])[:4]  # low strings first
@@ -32,9 +35,11 @@ def chord_tip(chord: Chord, shape: str, notes: list[TabNote]) -> tuple[str, str]
         parts.append(f"Let the open {_join(names)} string{'s' if len(names) > 1 else ''} ring.")
     moves = []
     for n in notes:
-        if n.technique in ("h", "p"):
-            word = "Hammer on" if n.technique == "h" else "Pull off"
-            moves.append(f"{word} to fret {n.fret} on the {STRING_NAMES[n.string]}")
+        if n.technique == "h":
+            moves.append(f"On the {STRING_NAMES[n.string]}, pluck it, then hammer on to fret {n.fret}")
+        elif n.technique == "p":
+            moves.append(f"On the {STRING_NAMES[n.string]}, pull off to "
+                         f"{'the open string' if n.fret == 0 else f'fret {n.fret}'}")
         elif n.technique in ("/", "\\"):
             moves.append(f"Slide {'up' if n.technique == '/' else 'down'} to fret {n.fret} on the {STRING_NAMES[n.string]}")
         if n.bend:
