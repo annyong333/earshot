@@ -16,10 +16,11 @@ from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
-from music21 import (chord, clef, key, layout, meter, metadata, note, stream,
+from music21 import (chord, clef, expressions, key, layout, meter, metadata,
+                     note, stream,
                      tempo, tie)
 
-from earshot.piano import Note
+from earshot.piano import Note, Pedal
 
 # Positions inside a beat we allow notes to land on (in beats).
 STRAIGHT = [0, 1 / 4, 1 / 2, 3 / 4, 1]
@@ -237,8 +238,9 @@ def beats_to_time(pos: float, beats: np.ndarray) -> float:
 
 
 def write_performance_midi(placed: list[Placed], grid: tuple[np.ndarray, int],
-                           out: Path) -> Path:
-    """MIDI of the written (snapped) notes, timed to the performance's beats."""
+                           out: Path, pedals: list[Pedal] | None = None) -> Path:
+    """MIDI of the written (snapped) notes, timed to the performance's beats,
+    plus the sustain pedal exactly as it was played."""
     import pretty_midi
 
     beats, first = grid
@@ -248,13 +250,32 @@ def write_performance_midi(placed: list[Placed], grid: tuple[np.ndarray, int],
         start = beats_to_time(p.start + first, beats)
         end = beats_to_time(p.end + first, beats)
         piano.notes.append(pretty_midi.Note(p.velocity, p.pitch, start, max(end, start + 0.05)))
+    for ped in pedals or []:
+        piano.control_changes.append(pretty_midi.ControlChange(64, 127, ped.start))
+        piano.control_changes.append(pretty_midi.ControlChange(64, 0, ped.end))
     pm.instruments.append(piano)
     pm.write(str(out))
     return out
 
 
+def add_pedal_marks(part: stream.Part, pedals: list[Pedal], beats: np.ndarray,
+                    first: int) -> None:
+    """Write "Ped." where the pedal goes down and "*" where it comes up, under
+    the bass staff, snapped to the nearest eighth note."""
+    for ped in pedals:
+        down = round(time_to_beats(ped.start, beats) * 2) / 2 - first
+        up = round(time_to_beats(ped.end, beats) * 2) / 2 - first
+        if down < 0 or up <= down:
+            continue
+        for pos, text in ((down, "Ped."), (up, "*")):
+            mark = expressions.TextExpression(text)
+            mark.placement = "below"
+            mark.style.fontStyle = "italic"
+            part.insert(pos, mark)
+
+
 def build_score(notes: list[Note], beats: np.ndarray, title: str,
-                bpm: float | None = None
+                pedals: list[Pedal] | None = None, bpm: float | None = None
                 ) -> tuple[stream.Score, list[Placed], tuple[np.ndarray, int]]:
     """Returns the score, the snapped notes, and (beat grid, first downbeat index)."""
     notes = drop_ghost_notes(notes)
@@ -272,6 +293,8 @@ def build_score(notes: list[Note], beats: np.ndarray, title: str,
         part = _hand_stream(hand, total)
         part.insert(0, clef_obj)
         part.insert(0, meter.TimeSignature(f"{per_bar}/4"))
+        if clef_obj.sign == "F" and pedals:
+            add_pedal_marks(part, pedals, beats, first)
         score.insert(0, part)
     # Key signature from the pitches, shared by both staves.
     k = detect_key(notes)

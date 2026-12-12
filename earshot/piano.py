@@ -92,3 +92,20 @@ if __name__ == "__main__":
     print(f"{len(notes)} notes, {len(pedals)} pedal presses")
     for n in notes[:15]:
         print(n)
+
+
+def pedals_from_midi(midi_path: Path) -> list[Pedal]:
+    """Read sustain-pedal presses (MIDI controller 64) from a MIDI file."""
+    import pretty_midi
+
+    pm = pretty_midi.PrettyMIDI(str(midi_path))
+    pedals, down = [], None
+    events = sorted((c.time, c.value) for i in pm.instruments
+                    for c in i.control_changes if c.number == 64)
+    for t, value in events:
+        if value >= 64 and down is None:
+            down = t
+        elif value < 64 and down is not None:
+            pedals.append(Pedal(down, t))
+            down = None
+    return pedals

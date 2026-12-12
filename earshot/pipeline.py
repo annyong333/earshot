@@ -11,7 +11,7 @@ from earshot.audio import midi_to_wav_array, to_mp3
 from earshot.beats import steady_beats, track_beats
 from earshot.download import fetch_audio
 from earshot.notation import build_score, write_performance_midi
-from earshot.piano import Note, transcribe_piano
+from earshot.piano import Note, pedals_from_midi, transcribe_piano
 from earshot.render import render_html
 from earshot.separate import separate
 
@@ -36,6 +36,7 @@ def piano_score(source: str, title: str | None = None) -> Path:
     else:
         notes, _ = transcribe_piano(stem, song_dir / "piano_raw.mid")
         notes_file.write_text(json.dumps([asdict(n) for n in notes]))
+    pedals = pedals_from_midi(song_dir / "piano_raw.mid")
 
     beats_file = song_dir / "beats.json"
     if beats_file.exists():
@@ -46,11 +47,11 @@ def piano_score(source: str, title: str | None = None) -> Path:
                                           "downbeats": downbeats.tolist()}))
 
     beats = steady_beats(beats, stem)
-    score, placed, grid = build_score(notes, beats, title)
+    score, placed, grid = build_score(notes, beats, title, pedals)
     xml = Path(score.write("musicxml", fp=str(song_dir / "piano.musicxml")))
     # MIDI and MP3 play the written notes, but timed to the real performance's
     # beats, so they line up with the original recording.
-    midi = write_performance_midi(placed, grid, song_dir / "piano.mid")
+    midi = write_performance_midi(placed, grid, song_dir / "piano.mid", pedals)
     to_mp3(midi_to_wav_array(midi), song_dir / "piano.mp3")
     html = render_html(xml, song_dir / "piano.html", title)
     print(f"Wrote {xml}, {midi}, piano.mp3 and {html}")

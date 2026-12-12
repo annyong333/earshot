@@ -15,26 +15,44 @@ SR = 44100
 
 def midi_to_wav_array(midi_path: Path, program: int = 0) -> np.ndarray:
     pm = pretty_midi.PrettyMIDI(str(midi_path))
-    events = []  # (time, is_on, pitch, velocity)
+    events = []  # (time, kind, pitch, velocity); kind: 0 off, 1 on, 2 pedal up, 3 pedal down
     for inst in pm.instruments:
         for n in inst.notes:
             events.append((n.start, 1, n.pitch, n.velocity))
             events.append((n.end, 0, n.pitch, 0))
-    events.sort(key=lambda e: (e[0], e[1]))  # note-offs before note-ons at a tie
+        for c in inst.control_changes:
+            if c.number == 64:
+                events.append((c.time, 3 if c.value >= 64 else 2, 0, 0))
+    events.sort(key=lambda e: (e[0], e[1] % 2))  # releases before presses at a tie
 
     synth = tinysoundfont.Synth(samplerate=SR)
     sfid = synth.sfload(str(SOUNDFONT))
     synth.program_select(0, sfid, 0, program)
-    chunks, now = [], 0.0
-    for t, on, pitch, vel in events:
+    # Sustain pedal: while it is down, released keys keep sounding until the
+    # pedal comes up (done here rather than relying on the synth's own support).
+    chunks, now, pedal_down, held = [], 0.0, False, set()
+    for t, kind, pitch, vel in events:
         n = int(round((t - now) * SR))
         if n > 0:
             chunks.append(np.frombuffer(synth.generate(n), dtype=np.float32).copy())
             now += n / SR
-        if on:
+        if kind == 1:
+            if pitch in held:  # re-striking a held key: stop the old one first
+                synth.noteoff(0, pitch)
+                held.discard(pitch)
             synth.noteon(0, pitch, vel)
+        elif kind == 0:
+            if pedal_down:
+                held.add(pitch)
+            else:
+                synth.noteoff(0, pitch)
+        elif kind == 3:
+            pedal_down = True
         else:
-            synth.noteoff(0, pitch)
+            pedal_down = False
+            for h in held:
+                synth.noteoff(0, h)
+            held.clear()
     chunks.append(np.frombuffer(synth.generate(SR * 3), dtype=np.float32).copy())  # ring out
     return np.concatenate(chunks).reshape(-1, 2)
 
