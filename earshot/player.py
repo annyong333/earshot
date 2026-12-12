@@ -91,6 +91,30 @@ TEMPLATE = r"""<!doctype html>
   #play { min-width: 76px; font-weight: 600; }
   #time { font: 13px ui-monospace, Consolas, monospace; color: var(--muted); margin-left: auto; }
   .speed-label { color: var(--muted); font-size: 13px; }
+  .controls { position: sticky; bottom: 0; z-index: 2; }
+  .views { display: inline-flex; gap: 0; }
+  .views button { border-radius: 0; }
+  .views button:first-child { border-radius: 6px 0 0 6px; }
+  .views button:last-child { border-radius: 0 6px 6px 0; }
+  .sheet-only { display: none; }
+  body.full .sheet-only { display: inline-flex; align-items: center; gap: 8px; }
+  body.full .play-only, body.full #neck, body.full #tab { display: none; }
+  #sheet { display: none; background: #fbf8f1; color: #22201c; padding: 18px 16px 28px; }
+  body.full #sheet { display: block; }
+  #sheet header h2 { font: italic 28px/1.1 Georgia, "Times New Roman", serif; margin: 0; }
+  #sheet header p { margin: 4px 0 14px; color: #6f6a60; font-size: 13px; }
+  #sheet svg { display: block; width: 100%; height: auto; margin-bottom: 6px; overflow: visible; }
+  #sheet .bar { fill: transparent; cursor: pointer; }
+  #sheet .bar:hover { fill: rgba(0, 0, 0, .04); }
+  #sheet .bar.now { fill: rgba(240, 166, 64, .22); }
+  label.follow { color: var(--muted); font-size: 13px; }
+  @media print {
+    body { background: #fff; }
+    .top, .controls, #neck, #tab { display: none !important; }
+    #sheet { display: block !important; background: #fff; padding: 0; }
+    #sheet .bar.now { fill: transparent; }
+    #sheet svg { break-inside: avoid; }
+  }
   @media (max-width: 760px) {
     .top { grid-template-columns: 1fr; }
     .card { padding: 16px; }
@@ -120,12 +144,16 @@ TEMPLATE = r"""<!doctype html>
 </div>
 <canvas id="neck"></canvas>
 <canvas id="tab"></canvas>
+<div id="sheet"></div>
 <div class="controls">
+  <span class="views"><button id="viewPlay" class="on">Play along</button><button id="viewFull">Full tab</button></span>
   <button id="play">▶ Play</button>
   <button id="back">⟲ 5 s</button>
   <span class="speed-label">Speed</span>
   <button data-rate="0.5">50%</button><button data-rate="0.75">75%</button><button data-rate="1" class="on">100%</button>
-  <span class="speed-label">Zoom</span><button id="zoomOut">−</button><button id="zoomIn">+</button>
+  <span class="play-only"><span class="speed-label">Zoom</span> <button id="zoomOut">−</button> <button id="zoomIn">+</button></span>
+  <span class="sheet-only"><label class="follow"><input type="checkbox" id="follow" checked> Follow along</label>
+    <button id="print">Print</button><button id="download">Download .txt</button></span>
   <span id="time">0:00 / 0:00</span>
 </div>
 <script>
@@ -335,9 +363,207 @@ document.getElementById("zoomIn").onclick = () => PPS = Math.min(600, PPS * 1.3)
 document.getElementById("zoomOut").onclick = () => PPS = Math.max(50, PPS / 1.3);
 document.addEventListener("keydown", e => { if (e.code === "Space") { e.preventDefault(); playBtn.click(); } });
 
+// ---------- full tab: the whole song, bar by bar ----------
+const sheet = document.getElementById("sheet");
+const TECH = new Set(["h", "p", "/", "\\"]);
+const techOf = m => (m && TECH.has(m[0])) ? m[0] : "";
+const extraOf = m => (m ? m.replace(/^[hp\/\\]/, "") : "");   // bend and vibrato marks
+
+// Split the song into bars (from the beat tracker's downbeats), and each bar
+// into moments when notes start (notes within 35 ms count as one chord).
+const bars = (() => {
+  const db = D.downbeats.slice();
+  const lastStart = D.notes.length ? D.notes[D.notes.length - 1][0] : 0;
+  if (db.length < 2) { db.length = 0; for (let t = 0; t <= lastStart + 2.4; t += 2.4) db.push(t); }
+  const barLen = (db[db.length - 1] - db[0]) / (db.length - 1);
+  while (D.notes.length && D.notes[0][0] < db[0]) db.unshift(Math.max(0, db[0] - barLen));
+  while (db[db.length - 1] <= lastStart) db.push(db[db.length - 1] + barLen);
+  const out = [];
+  for (let i = 0; i < db.length - 1; i++) out.push({ start: db[i], end: db[i + 1], onsets: [], chords: [] });
+  let b = 0;
+  for (const n of D.notes) {
+    while (b < out.length - 1 && n[0] >= out[b].end) b++;
+    const bar = out[b], last = bar.onsets[bar.onsets.length - 1];
+    if (last && n[0] - last.t < 0.035) last.notes.push(n); else bar.onsets.push({ t: n[0], notes: [n] });
+  }
+  b = 0; let prevName = "";
+  for (const c of D.chords) {
+    while (b < out.length - 1 && c[0] >= out[b].end) b++;
+    if (c[2] !== prevName) out[b].chords.push({ t: Math.max(c[0], out[b].start), name: c[2] });
+    prevName = c[2];
+  }
+  while (out.length > 1 && !out[out.length - 1].onsets.length) out.pop();
+  return out;
+})();
+const barStarts = bars.map(b => b.start);
+
+// Where each note-start sits inside its bar: roughly in time, but never
+// closer than MIN_GAP pixels to the one before.
+const MIN_GAP = 22, PAD = 14;
+function barWidth(bar) { return Math.max(bar.onsets.length ? 96 : 56, bar.onsets.length * MIN_GAP + 2 * PAD); }
+function placeOnsets(bar, w) {
+  const xs = bar.onsets.map(o => PAD + (o.t - bar.start) / (bar.end - bar.start) * (w - 2 * PAD));
+  for (let i = 1; i < xs.length; i++) xs[i] = Math.max(xs[i], xs[i - 1] + MIN_GAP);
+  const last = xs[xs.length - 1];
+  if (xs.length && last > w - PAD) for (let i = 0; i < xs.length; i++) xs[i] = PAD + (xs[i] - PAD) * (w - 2 * PAD) / Math.max(last - PAD, 1);
+  return xs;
+}
+
+const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+function layoutSheet() {
+  const W = Math.max(320, sheet.clientWidth - 32);
+  const GUT = 22, TOP = 34, GAP = 14, H = TOP + 5 * GAP + 16;
+  const rows = []; let cur = [], used = GUT;
+  bars.forEach((bar, i) => {
+    const w = barWidth(bar);
+    if (cur.length && used + w > W) { rows.push(cur); cur = []; used = GUT; }
+    cur.push(i); used += w;
+  });
+  if (cur.length) rows.push(cur);
+  const sy = s => TOP + GAP * (s - 1);
+  let html = `<header><h2>${esc(D.title)}</h2><p>${esc(D.artist)} · Tuning: ${esc(D.tuning)} · Capo: ${esc(D.capoText)}` +
+             ` · Audio transcription, fingering inferred · Click a bar to play from there</p></header>`;
+  rows.forEach((row, ri) => {
+    const natural = row.reduce((a, i) => a + barWidth(bars[i]), 0);
+    const stretch = ri < rows.length - 1 ? (W - GUT) / natural : 1;
+    const end = GUT + natural * stretch;
+    let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="ui-monospace, Consolas, monospace">`;
+    let marks = "", nums = "", lastOn = {};
+    let x0 = GUT;
+    for (const i of row) {
+      const bar = bars[i], w = barWidth(bar) * stretch, xs = placeOnsets(bar, w);
+      s += `<rect class="bar" id="bar-${i}" data-bar="${i}" x="${x0}" y="2" width="${w}" height="${H - 4}" rx="3"/>`;
+      s += `<text x="${x0 + 3}" y="11" font-size="9" fill="#9a9385">${i + 1}</text>`;
+      let lastChordX = -99;
+      for (const c of bar.chords) {
+        const cx = x0 + PAD + (c.t - bar.start) / (bar.end - bar.start) * (w - 2 * PAD);
+        if (cx - lastChordX < 46) continue;
+        s += `<text x="${cx - 4}" y="25" font-size="12" font-weight="700" font-family="system-ui, sans-serif" fill="#b23a2c">${esc(c.name)}</text>`;
+        lastChordX = cx;
+      }
+      bar.onsets.forEach((o, k) => {
+        const x = x0 + xs[k];
+        for (const n of o.notes) {
+          const [, , str, fret, , m] = n, y = sy(str), label = String(fret), bw = 6 + 7.5 * label.length;
+          const tech = techOf(m), extra = extraOf(m), prev = lastOn[str];
+          if (tech === "h" || tech === "p") {
+            if (prev && x - prev > 8) marks += `<path d="M${prev + 5} ${y - 7} Q${(prev + x) / 2} ${y - 15} ${x - 5} ${y - 7}" fill="none" stroke="#6f6a60" stroke-width="1"/>`;
+            marks += `<text x="${prev && x - prev > 8 ? (prev + x) / 2 : x - 9}" y="${y - 12}" font-size="9" text-anchor="middle" fill="#6f6a60">${tech}</text>`;
+          } else if (tech) {
+            const sx = prev && x - prev > 16 ? prev + 8 : x - 16;
+            marks += tech === "/" ? `<line x1="${sx}" y1="${y + 4}" x2="${x - 8}" y2="${y - 4}" stroke="#6f6a60"/>`
+                                  : `<line x1="${sx}" y1="${y - 4}" x2="${x - 8}" y2="${y + 4}" stroke="#6f6a60"/>`;
+          }
+          if (extra) marks += `<text x="${x + bw / 2}" y="${y - 6}" font-size="9" fill="#6f6a60">${esc(extra)}</text>`;
+          nums += `<rect x="${x - bw / 2}" y="${y - 7}" width="${bw}" height="14" fill="#fbf8f1"/>` +
+                  `<text x="${x}" y="${y + 4.5}" font-size="12.5" font-weight="600" text-anchor="middle" fill="#22201c">${label}</text>`;
+          lastOn[str] = x;
+        }
+      });
+      x0 += w;
+      s += `<line x1="${x0}" y1="${sy(1)}" x2="${x0}" y2="${sy(6)}" stroke="#8d8676"/>`;
+    }
+    let lines = "";
+    for (let st = 1; st <= 6; st++) {
+      lines += `<line x1="${GUT}" y1="${sy(st)}" x2="${end}" y2="${sy(st)}" stroke="#b9b2a4" stroke-width="1"/>`;
+      lines += `<text x="4" y="${sy(st) + 4}" font-size="11" fill="#6f6a60">${STRING_NAMES[st - 1]}</text>`;
+    }
+    lines += `<line x1="${GUT}" y1="${sy(1)}" x2="${GUT}" y2="${sy(6)}" stroke="#8d8676"/>`;
+    // the bar rectangles go first (underneath), then lines, marks and numbers on top
+    s += lines + marks + nums + "</svg>";
+    html += s;
+  });
+  sheet.innerHTML = html;
+  lastBar = -1;
+}
+
+sheet.addEventListener("click", e => {
+  const el = e.target.closest("[data-bar]");
+  if (el) video.currentTime = Math.max(0, bars[+el.dataset.bar].start + D.offset);
+});
+
+let lastBar = -1;
+function updateSheet(t) {
+  let lo = 0, hi = barStarts.length - 1, i = -1;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (barStarts[m] <= t) { i = m; lo = m + 1; } else hi = m - 1; }
+  if (i === lastBar) return;
+  const old = document.getElementById("bar-" + lastBar), now = document.getElementById("bar-" + i);
+  if (old) old.classList.remove("now");
+  if (now) {
+    now.classList.add("now");
+    if (document.getElementById("follow").checked && !video.paused) {
+      const svg = now.ownerSVGElement, r = svg.getBoundingClientRect();
+      if (r.top < 0 || r.bottom > window.innerHeight - 70) svg.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  }
+  lastBar = i;
+}
+
+// Plain-text tab, the format guitar sites use, for copying anywhere.
+function asciiTab() {
+  const out = [`${D.title} - ${D.artist}`, `Tuning: ${D.tuning}   Capo: ${D.capoText}`,
+               "Transcribed by Earshot (audio transcription, fingering inferred)",
+               "h hammer-on  p pull-off  / \\ slide  b bend  ~ vibrato", ""];
+  const names = ["e", "B", "G", "D", "A", "E"];
+  let block = null;
+  const flush = () => { if (block) { out.push(block.chords.trimEnd(), ...block.strings.map((l, k) => names[k] + "|" + l)); out.push(""); } block = null; };
+  for (const bar of bars) {
+    const strings = ["", "", "", "", "", ""]; let chords = "";
+    const chordAt = bar.chords.slice();
+    const lead = "-";
+    strings.forEach((_, k) => strings[k] = lead); chords = " ";
+    for (const o of bar.onsets) {
+      const tokens = {};
+      for (const n of o.notes) tokens[n[2]] = techOf(n[5]) + n[3] + (n[5] && n[5].includes("b") ? "b" : "") + (n[5] && n[5].includes("~") ? "~" : "");
+      const width = Math.max(...Object.values(tokens).map(x => x.length)) + 1;
+      let label = "";
+      while (chordAt.length && chordAt[0].t <= o.t + 0.05) label = chordAt.shift().name;
+      chords += label.padEnd(width, " ");
+      for (let k = 0; k < 6; k++) strings[k] += (tokens[k + 1] || "").padEnd(width, "-");
+    }
+    if (!bar.onsets.length) { for (let k = 0; k < 6; k++) strings[k] += "---"; chords += "   "; }
+    for (let k = 0; k < 6; k++) strings[k] += "|";
+    chords += " ";
+    if (block && block.strings[0].length + strings[0].length > 76) flush();
+    if (!block) block = { chords: "  ", strings: ["", "", "", "", "", ""] };
+    block.chords += chords;
+    for (let k = 0; k < 6; k++) block.strings[k] += strings[k];
+  }
+  flush();
+  return out.join("\n");
+}
+document.getElementById("download").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([asciiTab()], { type: "text/plain" }));
+  a.download = `${D.title} - guitar tab.txt`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+document.getElementById("print").onclick = () => window.print();
+
+// ---------- switching views ----------
+function setView(full) {
+  document.body.classList.toggle("full", full);
+  document.getElementById("viewFull").classList.toggle("on", full);
+  document.getElementById("viewPlay").classList.toggle("on", !full);
+  if (full) layoutSheet();
+  try { localStorage.setItem("earshot-view", full ? "full" : "play"); } catch (e) {}
+}
+document.getElementById("viewFull").onclick = () => setView(true);
+document.getElementById("viewPlay").onclick = () => setView(false);
+let resizeTimer = null;
+window.addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { if (document.body.classList.contains("full")) layoutSheet(); }, 150);
+});
+window.addEventListener("beforeprint", () => { if (!sheet.innerHTML) layoutSheet(); });
+try { if (localStorage.getItem("earshot-view") === "full" || location.hash === "#full") setView(true); } catch (e) {}
+
 function frame() {
   const t = (video.currentTime || 0) - D.offset;
-  updateCard(t); drawNeck(t); drawTab(t);
+  updateCard(t);
+  if (document.body.classList.contains("full")) updateSheet(t);
+  else { drawNeck(t); drawTab(t); }
   document.getElementById("time").textContent = `${fmt(t)} / ${fmt(video.duration || 0)}`;
   requestAnimationFrame(frame);
 }
