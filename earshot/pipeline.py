@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from earshot.audio import midi_to_wav_array, to_mp3
+from earshot.cleanup import merge_false_repeats
 from earshot.beats import steady_beats, track_beats
 from earshot.download import fetch_audio
 from earshot.notation import build_score, write_performance_midi
@@ -37,6 +38,7 @@ def piano_score(source: str, title: str | None = None) -> Path:
         notes, _ = transcribe_piano(stem, song_dir / "piano_raw.mid")
         notes_file.write_text(json.dumps([asdict(n) for n in notes]))
     pedals = pedals_from_midi(song_dir / "piano_raw.mid")
+    notes = merge_false_repeats(notes, stem)
 
     beats_file = song_dir / "beats.json"
     if beats_file.exists():
