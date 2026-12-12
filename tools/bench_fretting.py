@@ -2,13 +2,19 @@
 
 For each test song: take the notes Earshot already found, choose strings and
 frets with the current settings, and line the result up note by note with
-the published tab's intro. The tabs are not stored in the repo: save each
-one's text into a folder and pass that folder, e.g.
+one section of the published tab. The section is found in the recording
+automatically: the tab's notes are matched against the first part of the song
+and Earshot's notes before and after the best-matching stretch are ignored.
+
+The tabs are not stored in the repo: save each one's text into a folder
+(file names as in SONGS) and pass that folder, e.g.
     uv run python tools/bench_fretting.py path/to/tabs
-Reports:
+Songs whose tab file or transcription is missing are skipped.
+
+Reports, per song:
 - found:   share of the published notes Earshot has at the exact pitch
 - place:   of those, share on the same string and fret as the published tab
-- open:    share of Earshot's notes on open strings (published share in brackets)
+- open:    share of Earshot's matched notes on open strings (published share in brackets)
 """
 from __future__ import annotations
 
@@ -24,13 +30,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from earshot import fretting  # noqa: E402
 from earshot.piano import Note  # noqa: E402
 
-UG_DIR = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".")
 OPEN = {1: 64, 2: 59, 3: 55, 4: 50, 5: 45, 6: 40}
 STR_NUM = {"e": 1, "B": 2, "G": 3, "D": 4, "A": 5, "E": 6}
 
-SONGS = [  # (name, work id, tab file, section start, section end, seconds, tuning, capo)
-    ("Little Wing", "35luFxHO5E0", "tab.txt", "[Intro]", "[Verse]", (0, 31), -1, 0),
-    ("Fast Car", "JpscHOoGIqQ", "fastcar.txt", "[Intro]", "[Verse]", (0, 20.5), 0, 2),
+# (name, work id, tab file, section start, section end, seconds to search, tuning, capo)
+SONGS = [
+    ("Little Wing", "35luFxHO5E0", "tab.txt", "[Intro]", "[Verse]", 40, -1, 0),
+    ("Fast Car", "JpscHOoGIqQ", "fastcar.txt", "[Intro]", "[Verse]", 30, 0, 2),
+    ("Nothing Else", "ozXZnwYTMbs", "nem.txt", "[Intro]", "[Verse]", 80, 0, 0),
+    ("Stairway", "X791IzOwt3Q", "stairway.txt", "[Intro]", "[Verse]", 80, 0, 0),
+    ("Dust in Wind", "zVokojoF_lY", "dust.txt", "[Intro]", "[Chorus]", 70, 0, 0),
+    ("Blackbird", "Man4Xw8Xypo", "blackbird.txt", "[Intro]", "[Fill]", 50, 0, 0),
 ]
 
 
@@ -55,16 +65,19 @@ def parse_tab(text: str, start: str, end: str) -> list[tuple[int, int, int]]:
 
 
 def align(a: list[int], b: list[int]) -> list[tuple[int, int]]:
-    """Pairs (i, j) of matching pitches, in order (edit-distance alignment)."""
+    """Pairs (i, j) of matching pitches, in order. Every note of `a` (the tab)
+    takes part, but `b` (Earshot) may have any amount of unmatched music before
+    and after the matching stretch."""
     n, m = len(a), len(b)
     S = np.zeros((n + 1, m + 1))
-    S[:, 0] = -np.arange(n + 1)
-    S[0, :] = -np.arange(m + 1)
+    S[:, 0] = -np.arange(n + 1)          # skipping tab notes costs
+    # S[0, :] = 0: skipping Earshot notes before the section is free
     for i in range(1, n + 1):
         for j in range(1, m + 1):
             S[i, j] = max(S[i - 1, j - 1] + (2 if a[i - 1] == b[j - 1] else -1),
                           S[i - 1, j] - 1, S[i, j - 1] - 1)
-    i, j, pairs = n, m, []
+    i, j = n, int(np.argmax(S[n]))       # ... and after it
+    pairs = []
     while i > 0 and j > 0:
         if S[i, j] == S[i - 1, j - 1] + (2 if a[i - 1] == b[j - 1] else -1):
             if a[i - 1] == b[j - 1]:
@@ -90,28 +103,44 @@ def cleaned_notes(work_id: str) -> list[Note]:
     return notes
 
 
-def score(verbose: bool = True) -> dict[str, tuple[float, float, float]]:
+def available(tab_dir: Path):
+    for song in SONGS:
+        if (tab_dir / song[2]).exists() and (Path("work") / song[1] / "guitar_notes.json").exists():
+            yield song
+
+
+def matched(tab_dir: Path, song) -> tuple[list, list, list[tuple[int, int]]]:
+    """(published notes, Earshot's tab notes, aligned index pairs) for one song."""
+    name, wid, tab, s0, s1, seconds, shift, capo = song
+    ref = parse_tab((tab_dir / tab).read_text(encoding="utf-8"), s0, s1)
+    notes = [n for n in cleaned_notes(wid) if n.start < seconds]
+    fr = fretting.fret_song(notes, capo, shift)
+    mine = sorted(fr.notes, key=lambda n: (n.start, -n.string))
+    pairs = align([OPEN[s] + f for _, s, f in ref], [OPEN[n.string] + n.fret for n in mine])
+    return ref, mine, pairs
+
+
+def score(tab_dir: Path, verbose: bool = True) -> dict[str, tuple[float, float]]:
     results = {}
-    for name, wid, tab, s0, s1, (t0, t1), shift, capo in SONGS:
-        ref = parse_tab((UG_DIR / tab).read_text(encoding="utf-8"), s0, s1)
-        notes = [n for n in cleaned_notes(wid) if t0 <= n.start < t1]
-        fr = fretting.fret_song(notes, capo, shift)
-        mine = sorted(fr.notes, key=lambda n: (n.start, -n.string))
-        a = [OPEN[s] + f for _, s, f in ref]
-        b = [OPEN[n.string] + n.fret for n in mine]
-        pairs = align(a, b)
-        found = len(pairs) / len(a)
-        place = np.mean([(ref[i][1], ref[i][2]) == (mine[j].string, mine[j].fret) for i, j in pairs])
-        open_share = np.mean([n.fret == 0 for n in mine])
-        ref_open = np.mean([f == 0 for _, _, f in ref])
-        results[name] = (found, place, open_share)
+    for song in available(tab_dir):
+        ref, mine, pairs = matched(tab_dir, song)
+        found = len(pairs) / len(ref)
+        place = float(np.mean([(ref[i][1], ref[i][2]) == (mine[j].string, mine[j].fret)
+                               for i, j in pairs]))
+        results[song[0]] = (found, place)
         if verbose:
-            print(f"  {name:12s} found {found:4.0%}   place {place:4.0%}   "
-                  f"open {open_share:4.0%} ({ref_open:.0%})   median fret "
-                  f"{np.median([n.fret for n in mine]):.0f} ({np.median([f for *_, f in ref]):.0f})")
+            used = [mine[j] for _, j in pairs]
+            print(f"  {song[0]:12s} notes {len(ref):4d}   found {found:4.0%}   place {place:4.0%}   "
+                  f"open {np.mean([n.fret == 0 for n in used]):4.0%} "
+                  f"({np.mean([f == 0 for *_, f in ref]):.0%})   median fret "
+                  f"{np.median([n.fret for n in used]):.0f} ({np.median([f for *_, f in ref]):.0f})   "
+                  f"[{mine[pairs[0][1]].start:.0f}-{mine[pairs[-1][1]].start:.0f} s]")
+    if verbose and results:
+        print(f"  {'average':12s}            found {np.mean([f for f, _ in results.values()]):4.0%}"
+              f"   place {np.mean([p for _, p in results.values()]):4.0%}")
     return results
 
 
 if __name__ == "__main__":
     print("Current weights:", getattr(fretting, "WEIGHTS", "old code"))
-    score()
+    score(Path(sys.argv[1]) if len(sys.argv) > 1 else Path("."))
