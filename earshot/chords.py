@@ -20,6 +20,14 @@ QUALITIES = {          # suffix: intervals above the root
 }
 # simple triads are far more common, so the fancier ones must clearly fit better
 PRIOR = {"": 0.06, "m": 0.06, "7": 0.0, "maj7": 0.0, "m7": 0.0, "sus2": -0.05, "sus4": -0.05}
+# Chords with another note in the bass ("slash chords", e.g. D/F#): the bass
+# can be the chord's third or fifth, or a major chord can sit a step below
+# its bass (F/G, a common way to lead into G). Each costs a little extra, so a
+# passing bass note doesn't turn every chord into one. The fifth in the bass
+# (C/G) is left out: it is rare on paper and mostly turned up passing notes.
+THIRD, STEP = -0.08, -0.15
+SLASH_BASS = {"": {4: THIRD, 2: STEP}, "m": {3: THIRD},
+              "7": {4: THIRD}, "maj7": {4: THIRD}, "m7": {3: THIRD}}
 
 
 @dataclass
@@ -28,9 +36,16 @@ class Chord:
     end: float
     root: int      # pitch class 0-11 (sounding)
     quality: str
+    bass: int | None = None   # pitch class of a bass note other than the root
 
-    def name(self, transpose: int = 0) -> str:
-        return NAMES[(self.root - transpose) % 12] + self.quality
+    def name(self, transpose: int = 0, with_bass: bool = True) -> str:
+        out = NAMES[(self.root - transpose) % 12] + self.quality
+        if with_bass and self.bass is not None and self.bass != self.root:
+            out += "/" + NAMES[(self.bass - transpose) % 12]
+        return out
+
+    def same(self, other: "Chord") -> bool:
+        return (self.root, self.quality, self.bass) == (other.root, other.quality, other.bass)
 
 
 def _templates():
@@ -41,7 +56,12 @@ def _templates():
             for i in ivs:
                 t[(root + i) % 12] = 1.0
             t[root] = 1.3
-            out.append((root, q, t / np.linalg.norm(t)))
+            out.append((root, q, None, 0.0, t / np.linalg.norm(t)))
+            for step, cost in SLASH_BASS.get(q, {}).items():
+                b = (root + step) % 12
+                ts = t.copy()
+                ts[b] = max(ts[b], 1.0)
+                out.append((root, q, b, cost, ts / np.linalg.norm(ts)))
     return out
 
 
@@ -99,6 +119,16 @@ def detect_chords(notes: list[Note], beats: np.ndarray, bass_wav: Path | None = 
     chroma, bass = beat_chroma(notes, edges)
     stem_bass = bass_stem_chroma(bass_wav, edges) if bass_wav else None
     temps = _templates()
+    # the clearly-loudest bass note on each beat, or -1 when none stands out
+    def loudest(rows, margin):
+        out = np.full(len(rows), -1)
+        for i, r in enumerate(rows):
+            top = np.sort(r)[::-1]
+            if top[0] > 0 and top[1] <= margin * top[0]:
+                out[i] = int(r.argmax())
+        return out
+    bass_top = loudest(bass, 0.5)
+    stem_top = loudest(stem_bass, 0.6) if stem_bass is not None else np.full(len(bass), -1)
     n, k = len(chroma), len(temps)
     score = np.full((n, k), -1.0)
     for i in range(n):
@@ -108,13 +138,17 @@ def detect_chords(notes: list[Note], beats: np.ndarray, bass_wav: Path | None = 
         present = c / c.max() >= 0.2   # notes clearly played in this beat
         c = c / np.linalg.norm(c)
         bnorm = bass[i] / (bass[i].sum() + 1e-9)
-        for j, (root, q, t) in enumerate(temps):
+        for j, (root, q, sb, cost, t) in enumerate(temps):
             # "sus" means the third is left out; if it is played, it is not sus
             if q.startswith("sus") and (present[(root + 3) % 12] or present[(root + 4) % 12]):
                 continue
-            score[i, j] = c @ t + 0.25 * bnorm[root] + PRIOR[q]
+            # a slash chord needs that bass note to be plainly the loudest low note
+            if sb is not None and not (bass_top[i] == sb or (stem_top[i] == sb)):
+                continue
+            low = root if sb is None else sb
+            score[i, j] = c @ t + 0.25 * bnorm[low] + PRIOR[q] + cost
             if stem_bass is not None:
-                score[i, j] += bass_weight * (stem_bass[i, root] - stem_bass[i].mean())
+                score[i, j] += bass_weight * (stem_bass[i, low] - stem_bass[i].mean())
 
     # Viterbi: reward fit, charge a small fee for each chord change
     total = score[0].copy()
@@ -135,12 +169,12 @@ def detect_chords(notes: list[Note], beats: np.ndarray, bass_wav: Path | None = 
     for i, j in enumerate(path):
         if chroma[i].sum() == 0:
             continue
-        root, q, _ = temps[j]
-        if chords and chords[-1].root == root and chords[-1].quality == q \
-                and abs(chords[-1].end - edges[i]) < 1e-6:
-            chords[-1].end = float(edges[i + 1])
+        root, q, sb, _, _ = temps[j]
+        here = Chord(float(edges[i]), float(edges[i + 1]), root, q, sb)
+        if chords and chords[-1].same(here) and abs(chords[-1].end - edges[i]) < 1e-6:
+            chords[-1].end = here.end
         else:
-            chords.append(Chord(float(edges[i]), float(edges[i + 1]), root, q))
+            chords.append(here)
     return chords
 
 
@@ -152,7 +186,7 @@ def tidy_chords(chords: list[Chord], beat: float) -> list[Chord]:
       in (e.g. D Dsus4 D becomes one D).
     - A chord lasting under one beat is absorbed by its longer neighbour.
     """
-    out = [Chord(c.start, c.end, c.root, c.quality) for c in chords]
+    out = [Chord(c.start, c.end, c.root, c.quality, c.bass) for c in chords]
 
     def neighbours(i):
         return [j for j in (i - 1, i + 1) if 0 <= j < len(out)
@@ -167,18 +201,17 @@ def tidy_chords(chords: list[Chord], beat: float) -> list[Chord]:
                 same = [j for j in neighbours(i) if out[j].root == c.root
                         and not out[j].quality.startswith("sus")]
                 if same:
-                    c.quality = out[same[0]].quality
+                    c.quality, c.bass = out[same[0]].quality, out[same[0]].bass
                     changed = True
             elif dur < 0.75 * beat:
                 nb = neighbours(i)
                 if nb:
                     j = max(nb, key=lambda j: out[j].end - out[j].start)
-                    c.root, c.quality = out[j].root, out[j].quality
+                    c.root, c.quality, c.bass = out[j].root, out[j].quality, out[j].bass
                     changed = True
         merged: list[Chord] = []
         for c in out:
-            if merged and merged[-1].root == c.root and merged[-1].quality == c.quality \
-                    and abs(merged[-1].end - c.start) < 1e-6:
+            if merged and merged[-1].same(c) and abs(merged[-1].end - c.start) < 1e-6:
                 merged[-1].end = c.end
             else:
                 merged.append(c)

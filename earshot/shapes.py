@@ -42,7 +42,7 @@ def apply_shape_fingers(tab: list[TabNote], chords: list[Chord], shape_shift: in
     Returns how many notes were changed."""
     changed = 0
     for c in chords:
-        shape = SHAPES.get(c.name(shape_shift))
+        shape = SHAPES.get(c.name(shape_shift, with_bass=False))
         if not shape:
             continue
         for n in tab:
