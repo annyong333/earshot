@@ -16,6 +16,13 @@ Listen to a song and get guitar tab, chords and piano sheet music.
   card, a live fretboard and scrolling tab that follow the music. A "Full tab"
   view shows the whole song bar by bar (click a bar to play from it), prints
   cleanly, and downloads as plain-text tab. Open it in Edge or Chrome. Also writes `guitar.mid` and `guitar.mp3`.
+  Fingering style: by default Earshot decides passage by passage between
+  open-position playing (strumming, fingerpicking) and lead playing up the
+  neck (solos, single-note lines). Add `--style open` or `--style lead` to
+  use one style for the whole song.
+- `uv run python tools/bench_fretting.py <folder of tabs>`: scores the
+  fingering against published tabs of eight test sections (see the file for
+  the songs and the tab file names).
 - `python -m earshot.pipeline [piano] <YouTube link or file> "Title"`: the full piano
   path. Splits out the piano, detects its notes and the beats, and writes
   `piano.musicxml` (open in MuseScore), `piano.mid` and `piano.html` (sheet

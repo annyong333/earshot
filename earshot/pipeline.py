@@ -55,8 +55,12 @@ def pick_attacks(wav: Path) -> np.ndarray:
                                       units="time", delta=0.1)
 
 
-def guitar_lesson(source: str, title: str | None = None, artist: str = "") -> Path:
-    """Make the guitar lesson player (guitar.html) plus guitar.mid / guitar.mp3."""
+def guitar_lesson(source: str, title: str | None = None, artist: str = "",
+                  style: str = "auto") -> Path:
+    """Make the guitar lesson player (guitar.html) plus guitar.mid / guitar.mp3.
+
+    style: "auto" picks open-position or lead fingering passage by passage;
+    "open" or "lead" uses one for the whole song."""
     wav, song_dir = _prepare(source)
     title = title or wav.stem
     stem = song_dir / "guitar.wav"
@@ -69,7 +73,7 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "") -> Pa
         notes_file.write_text(json.dumps({"notes": [asdict(n) for n in notes]}))
     notes = merge_false_repeats(keep_plucked_notes(join_bends(notes), stem), stem)
 
-    fretting, capo_scores = best_fretting(notes)
+    fretting, capo_scores = best_fretting(notes, style=style)
     mark_legato(fretting.notes, pick_attacks(stem))
     top = sorted(capo_scores.items(), key=lambda kv: kv[1])[:3]
     print(f"Tuning shift {fretting.tuning_shift}, capo {fretting.capo} (best: "
@@ -150,10 +154,18 @@ if __name__ == "__main__":
     import sys
 
     # usage: python -m earshot.pipeline [piano|guitar] <link or wav> [title] [artist]
+    #        [--style auto|open|lead]   (guitar only)
     args = sys.argv[1:]
+    style = "auto"
+    if "--style" in args:
+        i = args.index("--style")
+        style = args[i + 1]
+        del args[i:i + 2]
+        if style not in ("auto", "open", "lead"):
+            sys.exit("--style must be auto, open or lead")
     kind = args.pop(0) if args[0] in ("piano", "guitar") else "piano"
     src, rest = args[0], args[1:]
     if kind == "guitar":
-        guitar_lesson(src, *rest)
+        guitar_lesson(src, *rest, style=style)
     else:
         piano_score(src, *rest[:1])
