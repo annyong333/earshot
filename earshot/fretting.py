@@ -66,76 +66,99 @@ def _shape_cost(frets: list[int]) -> float | None:
         + 0.15 * max(0, len(fretted) - 4)
 
 
+UNPLAYABLE = 10.0    # cost of leaving out a note that cannot be reached at all
+OVERTONE_SKIP = 1.5  # cost of leaving out a note that may only be an overtone
+
+
+def _maybe_overtone(n: Note, event: list[Note]) -> bool:
+    """A string also rings an octave, an octave and a fifth, and two octaves
+    above itself, and the detector sometimes reports that as a note."""
+    return any(n.pitch - m.pitch in (12, 19, 24) and m.velocity >= n.velocity
+               for m in event)
+
+
 def candidates(event: list[Note], open_strings: list[int]):
-    """All playable ways to finger one chord: list of (cost, [(string idx, fret)])."""
+    """All playable ways to finger one chord, cheapest first.
+
+    Returns a list of (cost, [(string idx, fret, note)]). A note that might be
+    an overtone of a lower note may be left out, but only for a small fee, so
+    it is kept unless keeping it forces an awkward stretch or position jump.
+    """
     options = []
     for n in event:
-        opts = [(s, n.pitch - o) for s, o in enumerate(open_strings)
+        opts = [(s, n.pitch - o, n) for s, o in enumerate(open_strings)
                 if 0 <= n.pitch - o <= MAX_FRET]
-        options.append(opts)
+        if not opts:
+            opts = [None]
+            skip = UNPLAYABLE
+        elif _maybe_overtone(n, event):
+            opts.append(None)
+            skip = OVERTONE_SKIP
+        else:
+            skip = None
+        options.append((opts, skip))
     out = []
-    playable = [o for o in options if o]
-    dropped = len(options) - len(playable)
-    for combo in itertools.product(*playable):
-        strings = [s for s, _ in combo]
+    for combo in itertools.product(*(o for o, _ in options)):
+        played = [c for c in combo if c is not None]
+        strings = [c[0] for c in played]
         if len(set(strings)) != len(strings):
             continue
-        cost = _shape_cost([f for _, f in combo])
-        if cost is not None:
-            out.append((cost + 10.0 * dropped, list(combo)))
-    if not out and playable:  # nothing fits together: play the notes one by one
-        out.append((10.0 * len(options), [min(o, key=lambda sf: sf[1]) for o in playable[:1]]))
+        cost = _shape_cost([c[1] for c in played])
+        if cost is None:
+            continue
+        cost += sum(skip for c, (_, skip) in zip(combo, options) if c is None)
+        out.append((cost, played))
+    if not out:  # nothing fits together: play just the lowest note
+        lowest = next((o[0] for o, _ in options if o[0] is not None), None)
+        out.append((UNPLAYABLE * len(event), [lowest] if lowest else []))
     out.sort(key=lambda c: c[0])
-    return out[:MAX_CANDIDATES], [n for n, o in zip(event, options) if o]
+    return out[:MAX_CANDIDATES]
 
 
-def _position(combo) -> float | None:
-    fretted = [f for _, f in combo if f > 0]
-    return sum(fretted) / len(fretted) if fretted else None
+OPEN_POSITION = 1.5  # where the hand sits when only open strings are played
+
+
+def _position(combo) -> float:
+    """Rough fret the hand is at for this shape. Open strings count as the
+    first position, so leaving them for the top of the neck is not free."""
+    fretted = [c[1] for c in combo if c[1] > 0]
+    return sum(fretted) / len(fretted) if fretted else OPEN_POSITION
 
 
 def fret_song(notes: list[Note], capo: int, tuning_shift: int = 0) -> Fretting:
     open_strings = [o + tuning_shift + capo for o in STANDARD]
     events = group_events(notes)
-    layers = []
-    for ev in events:
-        cands, kept = candidates(ev, open_strings)
-        if not cands:
-            cands = [(10.0 * len(ev), [])]
-            kept = []
-        layers.append((ev, kept, cands))
+    layers = [(ev, candidates(ev, open_strings)) for ev in events]
 
     # Viterbi: best total cost ending in each candidate of each event
     INF = float("inf")
     prev_cost: list[float] = []
     back: list[list[int]] = []
     prev_layer = None
-    for li, (ev, kept, cands) in enumerate(layers):
+    for ev, cands in layers:
         costs, ptrs = [], []
         for c_cost, combo in cands:
             if prev_layer is None:
                 costs.append(c_cost)
                 ptrs.append(-1)
                 continue
-            p_ev, p_kept, p_cands = prev_layer
+            p_ev, p_cands = prev_layer
             best, arg = INF, 0
             pos = _position(combo)
             for pi, (_, p_combo) in enumerate(p_cands):
                 t = prev_cost[pi]
                 p_pos = _position(p_combo)
-                if pos is not None and p_pos is not None:
-                    t += 0.35 * abs(pos - p_pos)
+                t += 0.35 * abs(pos - p_pos)
                 # cutting off a note that is still ringing
-                ringing = {s: f for (s, f), n in zip(p_combo, p_kept)
-                           if n.end > ev[0].start + 0.05}
-                for s, f in combo:
+                ringing = {s: f for s, f, n in p_combo if n.end > ev[0].start + 0.05}
+                for s, f, _ in combo:
                     if s in ringing and ringing[s] != f:
                         t += 0.5
                 if t < best:
                     best, arg = t, pi
             costs.append(best + c_cost)
             ptrs.append(arg)
-        prev_cost, prev_layer = costs, (ev, kept, cands)
+        prev_cost, prev_layer = costs, (ev, cands)
         back.append(ptrs)
 
     # walk back the best path
@@ -146,8 +169,8 @@ def fret_song(notes: list[Note], capo: int, tuning_shift: int = 0) -> Fretting:
     total = prev_cost[choice[-1]] if layers else 0.0
 
     tab: list[TabNote] = []
-    for (ev, kept, cands), ci in zip(layers, choice):
-        for (s, f), n in zip(cands[ci][1], kept):
+    for (ev, cands), ci in zip(layers, choice):
+        for s, f, n in cands[ci][1]:
             tab.append(TabNote(n.start, n.end, n.pitch, 6 - s, f, 0, n.velocity))
     assign_fingers(tab)
     return Fretting(tab, capo, tuning_shift, total)

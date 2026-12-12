@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
@@ -65,10 +66,31 @@ def beat_chroma(notes: list[Note], edges: np.ndarray) -> tuple[np.ndarray, np.nd
     return chroma, bass
 
 
-def detect_chords(notes: list[Note], beats: np.ndarray,
-                  change_penalty: float = 0.12) -> list[Chord]:
+def bass_stem_chroma(bass_wav: Path, edges: np.ndarray) -> np.ndarray:
+    """Which note the bass track plays on each beat (12 values per beat,
+    the loudest scaled to 1). Open strings ringing on the guitar can hide a
+    chord change, but the bass note almost always shows the chord's root."""
+    import librosa
+
+    y, sr = librosa.load(str(bass_wav), sr=22050, mono=True)
+    hop = 512
+    cqt = np.abs(librosa.cqt(y, sr=sr, fmin=librosa.note_to_hz("E1"), n_bins=36,
+                             bins_per_octave=12, hop_length=hop))
+    frames = librosa.time_to_frames(edges, sr=sr, hop_length=hop)
+    out = np.zeros((len(edges) - 1, 12))
+    for i, (a, b) in enumerate(zip(frames[:-1], frames[1:])):
+        spec = cqt[:, a:max(b, a + 1)].mean(1)
+        for k, v in enumerate(spec):
+            out[i, (4 + k) % 12] += v       # bin 0 is E
+        out[i] /= out[i].max() + 1e-9
+    return out
+
+
+def detect_chords(notes: list[Note], beats: np.ndarray, bass_wav: Path | None = None,
+                  change_penalty: float = 0.12, bass_weight: float = 1.5) -> list[Chord]:
     edges = np.append(beats, beats[-1] + np.median(np.diff(beats)))
     chroma, bass = beat_chroma(notes, edges)
+    stem_bass = bass_stem_chroma(bass_wav, edges) if bass_wav else None
     temps = _templates()
     n, k = len(chroma), len(temps)
     score = np.full((n, k), -1.0)
@@ -80,6 +102,8 @@ def detect_chords(notes: list[Note], beats: np.ndarray,
         bnorm = bass[i] / (bass[i].sum() + 1e-9)
         for j, (root, q, t) in enumerate(temps):
             score[i, j] = c @ t + 0.25 * bnorm[root] + PRIOR[q]
+            if stem_bass is not None:
+                score[i, j] += bass_weight * (stem_bass[i, root] - stem_bass[i].mean())
 
     # Viterbi: reward fit, charge a small fee for each chord change
     total = score[0].copy()

@@ -38,3 +38,21 @@ if __name__ == "__main__":
     import sys
 
     fetch_audio(sys.argv[1], Path("work"))
+
+
+def fetch_video(video_id: str, out: Path, max_height: int = 480) -> Path:
+    """Download a small MP4 (picture and sound) for the lesson player."""
+    if out.exists():
+        return out
+    opts = {
+        "format": f"bv*[height<={max_height}][ext=mp4]+ba[ext=m4a]/b[height<={max_height}][ext=mp4]/b",
+        "outtmpl": str(out.with_suffix(".%(ext)s")),
+        "merge_output_format": "mp4",
+        "noplaylist": True,
+        "quiet": True,
+        "ffmpeg_location": imageio_ffmpeg.get_ffmpeg_exe(),
+        "js_runtimes": {"deno": {"path": deno.find_deno_bin()}},
+    }
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        ydl.download([f"https://www.youtube.com/watch?v={video_id}"])
+    return out

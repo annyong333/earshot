@@ -52,3 +52,4 @@ def transcribe_guitar(wav: Path, work_dir: Path, onset_threshold: float = 0.5,
              for s, e, p, a, _ in events]
     notes.sort(key=lambda n: (n.start, n.pitch))
     return notes, offset
+
