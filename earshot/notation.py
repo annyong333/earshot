@@ -89,17 +89,27 @@ def choose_meter(notes: list[Note], beats: np.ndarray,
     starts on beat 1, so the bar start that more of the chord time hangs from
     wins between the two."""
     acc = beat_accents(notes, beats)
-    best = (0.0, 4, 0)
-    for per_bar in (2, 3, 4, 6):
-        for phase in range(per_bar):
-            on = acc[phase::per_bar].mean()
-            off = np.delete(acc, np.s_[phase::per_bar]).mean()
-            # Contrast between bar starts and other beats. Longer bars get a tiny
-            # bonus, so a 6-beat pattern isn't written as two 3-beat bars.
-            score = (on - off) / (acc.mean() + 1e-9) + 0.02 * per_bar
-            if score > best[0]:
-                best = (score, per_bar, phase)
-    per_bar, phase = best[1], best[2]
+
+    def best_phase(per_bar):
+        # Contrast between bar starts and other beats. Longer bars get a tiny
+        # bonus, so a 6-beat pattern isn't written as two 3-beat bars.
+        return max(((acc[p::per_bar].mean() - np.delete(acc, np.s_[p::per_bar]).mean())
+                    / (acc.mean() + 1e-9) + 0.02 * per_bar, p) for p in range(per_bar))
+
+    # First: do the strong beats come every 2 or every 3? That is a clear
+    # call. Whether bars are 2 or 4 beats long (or 3 or 6) is not, since in a
+    # ballad beats 1 and 3 hit about equally hard; when 2, 4 and 6 were all
+    # compared at once, small changes flipped Grapefruit Moon between 2/4,
+    # 4/4 and 6/4. So twos are written as 4/4 (2/4 songs are rare and read
+    # fine that way), and threes as 3/4 or 6/4, whichever fits better.
+    two, three = best_phase(2), best_phase(3)
+    if three[0] > two[0]:
+        six = best_phase(6)
+        per_bar, phase = (6, six[1]) if six[0] > three[0] else (3, three[1])
+    else:
+        per_bar = 4
+        p = two[1]
+        phase = p if acc[p::4].mean() >= acc[p + 2::4].mean() else p + 2
     if chords and per_bar == 4:
         weight = np.zeros(4)
         for c in chords:
