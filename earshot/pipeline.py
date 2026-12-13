@@ -148,7 +148,7 @@ def piano_score(source: str, title: str | None = None) -> Path:
     # beats, so they line up with the original recording.
     midi = write_performance_midi(placed, grid, song_dir / "piano.mid", pedals)
     to_mp3(midi_to_wav_array(midi), song_dir / "piano.mp3")
-    html = render_html(xml, song_dir / "piano.html", title)
+    html = render_html(xml, song_dir / "piano.html", title, timing=grid, audio="piano.mp3")
     print(f"Wrote {xml}, {midi}, piano.mp3 and {html}")
     return html
 

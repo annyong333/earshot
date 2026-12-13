@@ -345,6 +345,28 @@ def chord_symbols(chords: list[Chord], beats: np.ndarray, first: int
     return out
 
 
+def drop_empty_voices(score: stream.Score) -> None:
+    """music21 sometimes splits a bar into two voices, the real notes plus a
+    second voice that is one whole-bar rest (it happens with chord names in the
+    bar). That prints stray rests over the music, and Verovio, reading the
+    first voice as "voice 0", plays the two one after the other, so every bar
+    lasted twice as long in its timing. Remove rest-only voices, then fold a
+    lone remaining voice back into the bar."""
+    for part in score.parts:
+        for m in part.getElementsByClass(stream.Measure):
+            voices = list(m.voices)
+            if len(voices) < 2:
+                continue
+            rests_only = [v for v in voices if all(isinstance(e, note.Rest) for e in v.notesAndRests)]
+            if len(rests_only) == len(voices):   # an empty bar: keep one rest
+                rests_only = rests_only[1:]
+            for v in rests_only:
+                m.remove(v)
+            m.flattenUnnecessaryVoices(inPlace=True)
+            for i, v in enumerate(m.voices):   # MusicXML voices count from 1
+                v.id = str(i + 1)
+
+
 def build_score(notes: list[Note], beats: np.ndarray, title: str,
                 pedals: list[Pedal] | None = None, bpm: float | None = None,
                 chords: list[Chord] | None = None
@@ -384,6 +406,7 @@ def build_score(notes: list[Note], beats: np.ndarray, title: str,
         if p.accidental is not None and p.accidental.name == "natural":
             p.accidental = None
     score = score.makeNotation()
+    drop_empty_voices(score)
     print(f"Score: {per_bar}/4, key {k}, ~{round(bpm)} BPM, "
           f"{len(right)} right-hand and {len(left)} left-hand notes")
     return score, placed, (beats, first)
