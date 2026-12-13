@@ -1,21 +1,43 @@
-"""Draw a MusicXML score as an HTML page of sheet music, using Verovio."""
+"""Draw a MusicXML score as an HTML page of sheet music, using Verovio.
+
+With a recording and its beat times, the page also gets a play bar and a
+piano keyboard: notes light up on the page and on the keys as they sound,
+the page scrolls along, and tapping a note jumps there."""
 from __future__ import annotations
 
 import html as html_lib
+import json
 import re
 from pathlib import Path
 
+import numpy as np
 import verovio
 
 
-def render_svg_pages(musicxml: Path, page_width: int = 1300) -> list[str]:
+def _toolkit(musicxml: Path, page_width: int = 1300) -> verovio.toolkit:
     tk = verovio.toolkit()
     tk.setOptions({"pageWidth": page_width, "pageHeight": 2970, "scale": 55,
                    "adjustPageHeight": True, "footer": "none", "header": "none",
                    "breaks": "auto", "pageMarginLeft": 160})
     if not tk.loadFile(str(musicxml)):
         raise RuntimeError(f"Verovio could not read {musicxml}")
-    return [label_staff_lines(tk.renderToSVG(i + 1)) for i in range(tk.getPageCount())]
+    return tk
+
+
+def _pages(tk: verovio.toolkit) -> list[str]:
+    return [scalable(label_staff_lines(tk.renderToSVG(i + 1))) for i in range(tk.getPageCount())]
+
+
+def render_svg_pages(musicxml: Path, page_width: int = 1300) -> list[str]:
+    return _pages(_toolkit(musicxml, page_width))
+
+
+def scalable(svg: str) -> str:
+    """Give the page drawing a viewBox, so it shrinks to fit a narrow (phone)
+    screen instead of being cut off at the right edge."""
+    return re.sub(r'^<svg width="(\d+)px" height="(\d+)px"',
+                  lambda m: f'<svg viewBox="0 0 {m[1]} {m[2]}" width="{m[1]}px" height="{m[2]}px"',
+                  svg, count=1)
 
 
 # Note names for each staff, listed top to bottom as Verovio draws the lines.
@@ -47,15 +69,188 @@ def label_staff_lines(svg: str) -> str:
     return _STAFF_START.sub(add_labels, svg)
 
 
-def render_html(musicxml: Path, out: Path, title: str) -> Path:
-    pages = render_svg_pages(musicxml)
+def note_times(tk: verovio.toolkit, beats: np.ndarray, first: int) -> dict[str, list]:
+    """{note id on the page: [start s, end s, MIDI pitch]} in the recording's time.
+
+    Verovio counts in quarter notes from the start of the score; the recording
+    follows the real performance's beats (the same mapping the MP3 is made with)."""
+    from earshot.notation import beats_to_time
+
+    on: dict[str, float] = {}
+    out: dict[str, list] = {}
+    for event in tk.renderToTimemap():
+        t = round(beats_to_time(event["qstamp"] + first, beats), 3)
+        for nid in event.get("off", []):
+            if nid in on:
+                pitch = tk.getMIDIValuesForElement(nid).get("pitch")
+                if pitch:
+                    out[nid] = [on.pop(nid), t, int(pitch)]
+        for nid in event.get("on", []):
+            on[nid] = t
+    return out
+
+
+def render_html(musicxml: Path, out: Path, title: str,
+                timing: tuple[np.ndarray, int] | None = None, audio: str | None = None) -> Path:
+    tk = _toolkit(musicxml)
+    pages = _pages(tk)
     body = "\n".join(f'<div class="page">{svg}</div>' for svg in pages)
+    player = ""
+    if timing is not None and audio:
+        notes = note_times(tk, *timing)
+        player = PLAYER.replace("__AUDIO__", html_lib.escape(audio)).replace(
+            "__NOTES__", json.dumps(notes, separators=(",", ":")))
     out.write_text(f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>{html_lib.escape(title)}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   body {{ margin: 0; font-family: system-ui; }}
   .page {{ background: #fff; max-width: 1000px; margin: 0 auto 16px; padding: 16px; border-radius: 8px;
            box-shadow: 0 1px 4px rgba(0,0,0,.15); }}
-  .page svg {{ width: 100%; height: auto; }}
-</style></head><body>{body}</body></html>""", encoding="utf-8")
+  .page > svg {{ width: 100%; height: auto; }}
+</style></head><body>{body}{player}</body></html>""", encoding="utf-8")
     return out
+
+
+# The play bar and keyboard. Right hand orange, left hand blue, on the page
+# and on the keys alike.
+PLAYER = r"""
+<div id="earshot-player">
+  <div id="keys"></div>
+  <div id="bar">
+    <button id="play" aria-label="Play">&#9654;</button>
+    <span id="clock">0:00</span>
+    <input id="seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="Position">
+    <select id="speed" aria-label="Speed">
+      <option value="0.5">0.5&times;</option><option value="0.75">0.75&times;</option>
+      <option value="1" selected>1&times;</option>
+    </select>
+  </div>
+  <audio id="audio" src="__AUDIO__" preload="auto"></audio>
+</div>
+<style>
+  :root { --rh: #f97316; --lh: #2563eb; }
+  body { padding-bottom: 150px; }
+  g.note { cursor: pointer; }
+  g.note.rh, g.note.rh * { fill: var(--rh); stroke: var(--rh); }
+  g.note.lh, g.note.lh * { fill: var(--lh); stroke: var(--lh); }
+  #earshot-player { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+    background: #f8fafc; border-top: 1px solid #cbd5e1; box-shadow: 0 -2px 8px rgba(0,0,0,.08); }
+  #keys { position: relative; height: 80px; margin: 6px 8px 0; }
+  .key { position: absolute; top: 0; box-sizing: border-box; border: 1px solid #94a3b8;
+         border-radius: 0 0 4px 4px; transition: background .05s; }
+  .key.white { height: 100%; background: #fff; z-index: 1; }
+  .key.black { height: 60%; background: #1e293b; z-index: 2; border-color: #0f172a; }
+  .key.rh { background: var(--rh); } .key.lh { background: var(--lh); }
+  .key .c { position: absolute; bottom: 3px; width: 100%; text-align: center; font-size: 9px; color: #94a3b8; }
+  #bar { display: flex; align-items: center; gap: 10px; padding: 8px 12px 10px; }
+  #play { width: 44px; height: 44px; border-radius: 50%; border: 0; background: #0f172a; color: #fff;
+          font-size: 18px; cursor: pointer; flex: none; }
+  #clock { font-variant-numeric: tabular-nums; font-size: 13px; color: #475569; min-width: 36px; }
+  #seek { flex: 1; min-width: 0; }
+  #speed { font-size: 14px; }
+</style>
+<script>
+(() => {
+  const NOTES = __NOTES__;              // id -> [start s, end s, MIDI pitch]
+  const audio = document.getElementById("audio");
+  const play = document.getElementById("play");
+  const seek = document.getElementById("seek");
+  const clock = document.getElementById("clock");
+
+  // Each note: its element on the page and which hand (top staff = right hand).
+  const notes = [];
+  for (const [id, [on, off, pitch]] of Object.entries(NOTES)) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    const staff = el.closest("g.staff");
+    const staves = staff ? [...staff.parentNode.children].filter(c => c.classList.contains("staff")) : [];
+    notes.push({ id, on, off, pitch, el, hand: staves.indexOf(staff) > 0 ? "lh" : "rh" });
+  }
+  notes.sort((a, b) => a.on - b.on);
+
+  // Keyboard covering the song's range, whole octaves C to B.
+  const pitches = notes.map(n => n.pitch);
+  const lo = Math.floor(Math.min(...pitches, 60) / 12) * 12;
+  const hi = Math.ceil((Math.max(...pitches, 71) + 1) / 12) * 12 - 1;
+  const BLACK = new Set([1, 3, 6, 8, 10]);
+  const whites = [];
+  for (let p = lo; p <= hi; p++) if (!BLACK.has(p % 12)) whites.push(p);
+  const keysEl = document.getElementById("keys");
+  const keyEl = {};
+  const w = 100 / whites.length;
+  for (let p = lo; p <= hi; p++) {
+    const k = document.createElement("div");
+    if (BLACK.has(p % 12)) {
+      const left = whites.indexOf(p - 1);
+      k.className = "key black";
+      k.style.left = `calc(${(left + 1) * w}% - ${w * 0.3}%)`;
+      k.style.width = `${w * 0.6}%`;
+    } else {
+      k.className = "key white";
+      k.style.left = `${whites.indexOf(p) * w}%`;
+      k.style.width = `${w}%`;
+      if (p % 12 === 0) k.innerHTML = `<span class="c">C${p / 12 - 1}</span>`;
+    }
+    keysEl.appendChild(k);
+    keyEl[p] = k;
+  }
+
+  const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+  let lit = new Map();     // note -> true for notes sounding now
+  let lastFollow = null;
+
+  function follow(el) {
+    // keep the music being played in view, a little above the middle
+    const r = el.getBoundingClientRect();
+    const bottom = window.innerHeight - document.getElementById("earshot-player").offsetHeight;
+    if (r.top < 60 || r.bottom > bottom - 40) {
+      window.scrollBy({ top: r.top - bottom * 0.3, behavior: "smooth" });
+    }
+  }
+
+  function update() {
+    const t = audio.currentTime;
+    const now = new Map();
+    for (const n of notes) {
+      if (n.on > t) break;
+      if (t < n.off) now.set(n, true);
+    }
+    for (const n of lit.keys()) if (!now.has(n)) n.el.classList.remove(n.hand);
+    for (const n of now.keys()) if (!lit.has(n)) n.el.classList.add(n.hand);
+    lit = now;
+    const down = {};
+    for (const n of now.keys()) down[n.pitch] = down[n.pitch] === "rh" ? "rh" : n.hand;
+    for (const [p, k] of Object.entries(keyEl)) {
+      k.classList.toggle("rh", down[p] === "rh");
+      k.classList.toggle("lh", down[p] === "lh");
+    }
+    const first = [...now.keys()][0];
+    if (first && !audio.paused && first !== lastFollow) { follow(first.el); lastFollow = first; }
+    clock.textContent = fmt(t);
+    if (!seek.matches(":active")) seek.value = t;
+  }
+
+  function loop() { update(); if (!audio.paused) requestAnimationFrame(loop); }
+
+  audio.addEventListener("loadedmetadata", () => { seek.max = audio.duration; });
+  audio.addEventListener("play", () => { play.innerHTML = "&#10074;&#10074;"; play.ariaLabel = "Pause"; loop(); });
+  audio.addEventListener("pause", () => { play.innerHTML = "&#9654;"; play.ariaLabel = "Play"; update(); });
+  audio.addEventListener("seeked", update);
+  play.addEventListener("click", () => audio.paused ? audio.play() : audio.pause());
+  seek.addEventListener("input", () => { audio.currentTime = Number(seek.value); });
+  document.getElementById("speed").addEventListener("change", e => { audio.playbackRate = Number(e.target.value); });
+  document.addEventListener("keydown", e => {
+    if (e.code === "Space" && e.target === document.body) { e.preventDefault(); play.click(); }
+  });
+
+  // tap a note to play from there
+  const byId = new Map(notes.map(n => [n.id, n]));
+  document.addEventListener("click", e => {
+    const g = e.target.closest && e.target.closest("g.note");
+    const n = g && byId.get(g.id);
+    if (n) { audio.currentTime = Math.max(0, n.on - 0.05); if (audio.paused) update(); }
+  });
+})();
+</script>
+"""
