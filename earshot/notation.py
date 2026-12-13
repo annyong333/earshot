@@ -303,6 +303,20 @@ def write_performance_midi(placed: list[Placed], grid: tuple[np.ndarray, int],
         start = beats_to_time(p.start + first, beats)
         end = beats_to_time(p.end + first, beats)
         piano.notes.append(pretty_midi.Note(p.velocity, p.pitch, start, max(end, start + 0.05)))
+    # A key can't be held while it is struck again. If two notes on one key
+    # overlap, the first one's release would silence the second, so the
+    # first lets go just as the second is struck.
+    # The same key written twice at once (in both staves) is played once.
+    piano.notes.sort(key=lambda n: (n.pitch, n.start, -n.end))
+    kept: list = []
+    for n in piano.notes:
+        a = kept[-1] if kept else None
+        if a and a.pitch == n.pitch and n.start - a.start < 0.03:
+            continue
+        if a and a.pitch == n.pitch and n.start < a.end:
+            a.end = max(n.start - 0.01, a.start + 0.02)
+        kept.append(n)
+    piano.notes = sorted(kept, key=lambda n: n.start)
     for ped in pedals or []:
         piano.control_changes.append(pretty_midi.ControlChange(64, 127, ped.start))
         piano.control_changes.append(pretty_midi.ControlChange(64, 0, ped.end))
