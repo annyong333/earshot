@@ -35,6 +35,19 @@ enum API {
 
     struct FileList: Codable { let files: [FileLink] }
 
+    /// One YouTube video found by the search box.
+    struct SearchResult: Codable, Identifiable, Hashable {
+        let videoId: String
+        let title: String
+        let channel: String
+        let length: String
+        var id: String { videoId }
+        var url: String { "https://www.youtube.com/watch?v=\(videoId)" }
+        var thumbnail: URL? { URL(string: "https://i.ytimg.com/vi/\(videoId)/mqdefault.jpg") }
+    }
+
+    struct SearchResults: Codable { let results: [SearchResult] }
+
     struct Failure: LocalizedError {
         let message: String
         var errorDescription: String? { message }
@@ -67,6 +80,13 @@ enum API {
 
     static func add(url: String, parts: [String]) async throws -> Song {
         try JSONDecoder().decode(Song.self, from: try await request("songs", method: "POST", body: ["url": url, "parts": parts]))
+    }
+
+    static func search(_ words: String) async throws -> [SearchResult] {
+        var q = URLComponents()
+        q.queryItems = [URLQueryItem(name: "q", value: words)]
+        return try JSONDecoder().decode(SearchResults.self,
+                                        from: try await request("search?" + (q.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B"))).results
     }
 
     static func files(_ id: String) async throws -> [FileLink] {

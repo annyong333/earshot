@@ -57,7 +57,7 @@ struct SongList: View {
                 }
             } footer: {
                 if store.songs.isEmpty {
-                    Text("Paste a YouTube link above. Your PC makes the lesson and this phone gets a notification when it's ready.")
+                    Text("Search for a song or paste a YouTube link above. Your PC makes the lesson and this phone gets a notification when it's ready.")
                 }
             }
         }
@@ -65,44 +65,77 @@ struct SongList: View {
     }
 }
 
+/// Type a song name to search YouTube, or paste a link.
 struct AddSong: View {
     @EnvironmentObject var store: Store
-    @State private var link = ""
+    @State private var link = ""                       // a link, or words to search for
+    @State private var picked: API.SearchResult?       // chosen from the search results
+    @State private var searching: String?              // words being searched (shows the results)
     @State private var guitar = true
     @State private var piano = true
     @State private var sending = false
 
+    private var words: String { link.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isLink: Bool { API.looksLikeYouTube(link) }
+    private var chosenURL: String? { picked?.url ?? (isLink ? link : nil) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                TextField("YouTube link", text: $link)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                Button("Paste") {
-                    if let text = UIPasteboard.general.string { link = text }
+            if let picked {
+                HStack(spacing: 12) {
+                    VideoRow(video: picked)
+                    Spacer(minLength: 0)
+                    Button { self.picked = nil } label: {
+                        Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Choose another song")
                 }
-                .buttonStyle(.bordered)
+            } else {
+                HStack {
+                    TextField("Search YouTube or paste a link", text: $link)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                        .onSubmit { if !isLink && !words.isEmpty { searching = words } }
+                    if words.isEmpty || isLink {
+                        Button("Paste") {
+                            if let text = UIPasteboard.general.string { link = text }
+                        }
+                        .buttonStyle(.bordered)
+                    } else {
+                        Button("Search") { searching = words }
+                            .buttonStyle(.bordered)
+                    }
+                }
             }
             HStack {
                 Toggle("Guitar", isOn: $guitar).toggleStyle(.button)
                 Toggle("Piano", isOn: $piano).toggleStyle(.button)
                 Spacer()
                 Button {
+                    guard let url = chosenURL else { return }
                     sending = true
                     Task {
                         let parts = (guitar ? ["guitar"] : []) + (piano ? ["piano"] : [])
-                        if await store.add(url: link, parts: parts) { link = "" }
+                        if await store.add(url: url, parts: parts) { link = ""; picked = nil }
                         sending = false
                     }
                 } label: {
                     if sending { ProgressView() } else { Text("Make lesson").bold() }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(sending || !API.looksLikeYouTube(link) || !(guitar || piano))
+                .disabled(sending || chosenURL == nil || !(guitar || piano))
             }
         }
         .padding(.vertical, 4)
+        .sheet(item: Binding(get: { searching.map(SearchWords.init) }, set: { searching = $0?.text })) { start in
+            SearchSheet(words: start.text) { video in
+                picked = video
+                link = ""
+                searching = nil
+            }
+        }
         .onAppear {
             // a YouTube link copied from the YouTube app's Share > Copy link
             if link.isEmpty, UIPasteboard.general.hasURLs,
@@ -110,6 +143,84 @@ struct AddSong: View {
                 link = text
             }
         }
+    }
+}
+
+private struct SearchWords: Identifiable {
+    let text: String
+    var id: String { text }
+}
+
+/// YouTube results for the typed words; tap one to choose it.
+struct SearchSheet: View {
+    let words: String
+    let choose: (API.SearchResult) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var results: [API.SearchResult]?
+    @State private var problem: String?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let problem {
+                    ContentUnavailableView("Search didn't work", systemImage: "exclamationmark.triangle",
+                                           description: Text(problem))
+                } else if let results, results.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                } else if let results {
+                    List(results) { video in
+                        Button { choose(video) } label: { VideoRow(video: video) }
+                            .buttonStyle(.plain)
+                    }
+                    .listStyle(.plain)
+                } else {
+                    ProgressView("Searching YouTube…")
+                }
+            }
+            .navigationTitle("Choose a song")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
+            .onSubmit(of: .search) { Task { await search() } }
+        }
+        .task { query = words; await search() }
+    }
+
+    private func search() async {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        results = nil
+        problem = nil
+        do { results = try await API.search(q) } catch { problem = error.localizedDescription }
+    }
+}
+
+/// Thumbnail, title, channel and length of one YouTube video.
+struct VideoRow: View {
+    let video: API.SearchResult
+
+    var body: some View {
+        HStack(spacing: 12) {
+            AsyncImage(url: video.thumbnail) { image in
+                image.resizable().scaledToFill()
+            } placeholder: { Color.secondary.opacity(0.2) }
+            .frame(width: 96, height: 54)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(alignment: .bottomTrailing) {
+                Text(video.length)
+                    .font(.caption2.monospacedDigit().bold())
+                    .padding(.horizontal, 4).padding(.vertical, 1)
+                    .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 3))
+                    .foregroundStyle(.white)
+                    .padding(3)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(video.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                Text(video.channel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .contentShape(Rectangle())
     }
 }
 
