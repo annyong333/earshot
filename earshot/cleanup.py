@@ -71,7 +71,8 @@ def merge_false_repeats(notes: list[Note], wav_path: Path, small_rise: float = 3
 
 def keep_real_attacks(notes: list[Note], wav_path: Path, max_offset: float = 0.06,
                       sensitivity: float = 0.1, relative_loudness: float = 0.6,
-                      neighbourhood: float = 0.75, own_rise: float = 6.0) -> list[Note]:
+                      neighbourhood: float = 0.75, own_rise: float = 6.0,
+                      typical_share: float = 0.9) -> list[Note]:
     """Keep only notes that a key press could have made.
 
     The piano model reports many notes that were never struck: echoes of real
@@ -95,14 +96,19 @@ def keep_real_attacks(notes: list[Note], wav_path: Path, max_offset: float = 0.0
     starts = np.array([n.start for n in notes])
     vels = np.array([n.velocity for n in notes])
     db, fps = _pitch_db(wav_path)
-    keep = []
+    struck, loud = [], []
     for n in notes:
         on_attack = len(attacks) > 0 and np.min(np.abs(attacks - n.start)) <= max_offset
-        if not on_attack and _rise(db, fps, n.pitch, n.start) < own_rise:
-            continue
+        struck.append(on_attack or _rise(db, fps, n.pitch, n.start) >= own_rise)
         local_max = vels[np.abs(starts - n.start) <= neighbourhood].max()
-        if n.velocity < relative_loudness * local_max:
-            continue
-        keep.append(n)
+        loud.append(n.velocity >= relative_loudness * local_max)
+    struck, loud = np.array(struck), np.array(loud)
+    # 3. A note played about as hard as the song's typical note is real even
+    #    when neither test 1 check sees it: in a fast run under the pedal the
+    #    same key is often still ringing, so its own pitch barely rises
+    #    (Grapefruit Moon's B-Bb-A-Ab triplets lost the A). Echoes are soft.
+    typical = np.median(vels[struck & loud]) if (struck & loud).any() else 127
+    keep = [n for n, s, l in zip(notes, struck, loud)
+            if l and (s or n.velocity >= typical_share * typical)]
     print(f"Kept {len(keep)} of {len(notes)} notes that match a real key press")
     return keep
