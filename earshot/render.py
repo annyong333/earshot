@@ -169,6 +169,53 @@ PLAYER = r"""
   }
   notes.sort((a, b) => a.on - b.on);
 
+  // A key lets go a moment before the same key is struck again, so every
+  // re-strike shows as a fresh press instead of the key just staying lit.
+  const RELEASE = 0.08;
+  const lastOn = {};
+  for (let i = notes.length - 1; i >= 0; i--) {
+    const n = notes[i], next = lastOn[n.pitch];
+    n.up = next !== undefined && next < n.off + 0.01
+      ? Math.max(n.on + 0.04, Math.min(n.off, next - RELEASE)) : n.off;
+    lastOn[n.pitch] = n.on;
+  }
+
+  // A hand holds at most 5 keys. Notes written long (held under the pedal)
+  // give way to the newest ones that hand plays, and when one staff has a
+  // chord too big for one hand, the other hand takes the inner notes if it
+  // has a finger free. Returns note -> the hand pressing its key.
+  const outer = (hand, a, b) => hand === "rh" ? b.pitch - a.pitch : a.pitch - b.pitch;
+  function pick(hand, list, limit) {
+    const taken = [], rest = [], seen = new Set();
+    for (const n of list) {
+      if (seen.has(n.pitch)) continue;
+      (seen.size < limit ? taken : rest).push(n);
+      seen.add(n.pitch);
+    }
+    return [taken, rest];
+  }
+  function held(t) {
+    const own = { rh: [], lh: [] };
+    for (const n of notes) {
+      if (n.on > t) break;
+      if (t < n.up) own[n.hand].push(n);
+    }
+    const spill = {};
+    for (const hand of ["rh", "lh"]) {
+      own[hand].sort((a, b) => b.on - a.on || outer(hand, a, b));
+      spill[hand] = pick(hand, own[hand], 5)[1];
+    }
+    const down = new Map();
+    for (const [hand, other] of [["rh", "lh"], ["lh", "rh"]]) {
+      // the other hand's spill-over competes for free fingers; newest wins,
+      // and a hand's own notes go first among notes struck together
+      const list = [...own[hand], ...spill[other]];
+      list.sort((a, b) => b.on - a.on || (b.hand === hand) - (a.hand === hand) || outer(hand, a, b));
+      for (const n of pick(hand, list, 5)[0]) if (!down.has(n)) down.set(n, hand);
+    }
+    return down;
+  }
+
   // Keyboard covering the song's range, whole octaves C to B.
   const pitches = notes.map(n => n.pitch);
   const lo = Math.floor(Math.min(...pitches, 60) / 12) * 12;
@@ -197,7 +244,7 @@ PLAYER = r"""
   }
 
   const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-  let lit = new Map();     // note -> true for notes sounding now
+  let lit = new Map();     // note -> hand, for notes whose keys are down now
   let lastFollow = null;
 
   function follow(el) {
@@ -211,21 +258,18 @@ PLAYER = r"""
 
   function update() {
     const t = audio.currentTime;
-    const now = new Map();
-    for (const n of notes) {
-      if (n.on > t) break;
-      if (t < n.off) now.set(n, true);
-    }
+    const now = held(t);
     for (const n of lit.keys()) if (!now.has(n)) n.el.classList.remove(n.hand);
     for (const n of now.keys()) if (!lit.has(n)) n.el.classList.add(n.hand);
     lit = now;
     const down = {};
-    for (const n of now.keys()) down[n.pitch] = down[n.pitch] === "rh" ? "rh" : n.hand;
+    for (const [n, hand] of now) down[n.pitch] = down[n.pitch] === "rh" ? "rh" : hand;
     for (const [p, k] of Object.entries(keyEl)) {
       k.classList.toggle("rh", down[p] === "rh");
       k.classList.toggle("lh", down[p] === "lh");
     }
-    const first = [...now.keys()][0];
+    let first = null;
+    for (const n of now.keys()) if (!first || n.on > first.on) first = n;   // newest note
     if (first && !audio.paused && first !== lastFollow) { follow(first.el); lastFollow = first; }
     clock.textContent = fmt(t);
     if (!seek.matches(":active")) seek.value = t;
