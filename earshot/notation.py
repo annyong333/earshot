@@ -149,13 +149,22 @@ def choose_beat_grids(positions: list[float]) -> dict[int, list[float]]:
         err_s = sum(abs(_snap_to(p, STRAIGHT) - p) for p in ps)
         err_t = sum(abs(_snap_to(p, TRIPLET) - p) for p in ps)
         err_e = sum(abs(_snap_to(p, EIGHTHS) - p) for p in ps)
-        if err_t < 0.6 * err_s:
+        if err_t < 0.6 * err_s or (_merges(ps, STRAIGHT) and not _merges(ps, TRIPLET)):
             grids[b] = TRIPLET
-        elif err_e <= err_s + EIGHTH_SLACK * len(ps):
+        elif err_e <= err_s + EIGHTH_SLACK * len(ps) and not _merges(ps, EIGHTHS):
             grids[b] = EIGHTHS
         else:
             grids[b] = STRAIGHT
     return grids
+
+
+def _merges(ps: list[float], grid: list[float], apart: float = 0.3) -> bool:
+    """Would this grid put two clearly separate notes on the same spot? (Plain
+    eighths wrote Grapefruit Moon's quick A and Ab together on one half-beat.)"""
+    slots: dict[float, list[float]] = {}
+    for p in ps:
+        slots.setdefault(_snap_to(p, grid), []).append(p)
+    return any(max(v) - min(v) > apart for v in slots.values())
 
 
 def snap(pos: float, grids: dict[int, list[float]]) -> float:
