@@ -10,6 +10,7 @@ previous note when there is no real jump.
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -22,6 +23,7 @@ BINS_PER_SEMITONE = 3
 LOWEST = 21  # A0
 
 
+@lru_cache(maxsize=1)   # both cleanup steps below read the same spectrogram
 def _pitch_db(wav_path: Path) -> tuple[np.ndarray, float]:
     import librosa
 
@@ -69,13 +71,17 @@ def merge_false_repeats(notes: list[Note], wav_path: Path, small_rise: float = 3
 
 def keep_real_attacks(notes: list[Note], wav_path: Path, max_offset: float = 0.06,
                       sensitivity: float = 0.1, relative_loudness: float = 0.6,
-                      neighbourhood: float = 0.75) -> list[Note]:
+                      neighbourhood: float = 0.75, own_rise: float = 6.0) -> list[Note]:
     """Keep only notes that a key press could have made.
 
     The piano model reports many notes that were never struck: echoes of real
     notes ringing under the pedal, and leftovers of other instruments. Two tests:
     1. The note must line up (within `max_offset` s) with an attack found in
-       the audio itself, the sudden burst of sound a piano hammer makes.
+       the audio itself, the sudden burst of sound a piano hammer makes, OR its
+       own pitch must get suddenly louder by `own_rise` dB. The attack finder
+       uses one sensitivity for the whole song, so it misses soft passages
+       (Grapefruit Moon lost whole chords, 30 s of silence); an echo only
+       fades, so the per-pitch jump brings those back without the echoes.
     2. It must not be far quieter than the loudest note struck around the same
        moment (within `neighbourhood` s), since echoes are much softer.
     Tuned on Passenger Seat 1:13-1:17, where 4 real chords became 61 notes.
@@ -88,9 +94,11 @@ def keep_real_attacks(notes: list[Note], wav_path: Path, max_offset: float = 0.0
                                          units="time", delta=sensitivity)
     starts = np.array([n.start for n in notes])
     vels = np.array([n.velocity for n in notes])
+    db, fps = _pitch_db(wav_path)
     keep = []
     for n in notes:
-        if len(attacks) == 0 or np.min(np.abs(attacks - n.start)) > max_offset:
+        on_attack = len(attacks) > 0 and np.min(np.abs(attacks - n.start)) <= max_offset
+        if not on_attack and _rise(db, fps, n.pitch, n.start) < own_rise:
             continue
         local_max = vels[np.abs(starts - n.start) <= neighbourhood].max()
         if n.velocity < relative_loudness * local_max:
