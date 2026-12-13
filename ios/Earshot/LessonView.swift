@@ -26,12 +26,22 @@ struct LessonView: View {
             let folder = Store.folder(for: song.id)
             LessonPage(file: folder.appendingPathComponent("\(part).html"), folder: folder)
                 .id(part)
-            if part == "piano" {
+            // Newer piano pages have their own play bar and keyboard that light
+            // up the notes; older ones get the plain player underneath.
+            if part == "piano" && !LessonView.hasOwnPlayer(folder.appendingPathComponent("piano.html")) {
                 AudioBar(file: folder.appendingPathComponent("piano.mp3"))
             }
         }
+        .onAppear { try? AVAudioSession.sharedInstance().setCategory(.playback) }
         .navigationTitle(song.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+extension LessonView {
+    static func hasOwnPlayer(_ page: URL) -> Bool {
+        guard let text = try? String(contentsOf: page, encoding: .utf8) else { return false }
+        return text.contains("id=\"earshot-player\"")
     }
 }
 
