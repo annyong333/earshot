@@ -106,7 +106,7 @@ def render_html(musicxml: Path, out: Path, title: str,
         notes = note_times(tk, *timing)
         player = PLAYER.replace("__AUDIO__", html_lib.escape(audio)).replace(
             "__COMPARE__", html_lib.escape(compare or "")).replace(
-            "__NOTES__", json.dumps(notes, separators=(",", ":")))
+            "__NOTES__", json.dumps(notes, separators=(",", ":"))).replace("__MIXER__", EAR_MIXER_JS)
     out.write_text(f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>{html_lib.escape(title)}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -119,6 +119,71 @@ def render_html(musicxml: Path, out: Path, title: str,
            background: #fff7ed; color: #9a3412; border-radius: 8px; font-size: 14px; }}
 </style></head><body>{body}{player}</body></html>""", encoding="utf-8")
     return out
+
+
+EAR_MIXER_JS = r""" 
+// Two ear volumes for the compare track: the recording (left) and Earshot
+// (right). Uses Web Audio to split the two channels. Only on the website: a
+// page opened from a file (the iPhone app's saved copy) can't pass its sound
+// through Web Audio without going silent, so there the plain track plays.
+function earMixer(media, box, leftName, rightName) {
+  const usable = /^https?:$/.test(location.protocol) || location.protocol === "blob:";
+  const saved = (k) => { try { const v = localStorage.getItem(k); return v === null ? 1 : +v; } catch (e) { return 1; } };
+  const vols = { l: saved("earshot-vol-l"), r: saved("earshot-vol-r") };
+  let graph = null, active = false;
+  function build() {
+    if (graph !== null) return graph;
+    graph = false;
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx || !usable) return graph;
+      // keep playing with the iPhone's silent switch on (Safari 17+)
+      if (navigator.audioSession) navigator.audioSession.type = "playback";
+      const ctx = new Ctx();
+      const src = ctx.createMediaElementSource(media);
+      const split = ctx.createChannelSplitter(2), merge = ctx.createChannelMerger(2);
+      const l = ctx.createGain(), r = ctx.createGain();
+      src.connect(split); split.connect(l, 0); split.connect(r, 1);
+      l.connect(merge, 0, 0); r.connect(merge, 0, 1); merge.connect(ctx.destination);
+      graph = { ctx, l, r };
+    } catch (e) { graph = false; }
+    return graph;
+  }
+  function apply() {
+    if (!graph) return;
+    graph.l.gain.value = active ? vols.l : 1;
+    graph.r.gain.value = active ? vols.r : 1;
+  }
+  box.innerHTML = "";
+  for (const [side, name] of [["l", leftName], ["r", rightName]]) {
+    const label = document.createElement("label");
+    label.className = "ear";
+    const input = document.createElement("input");
+    Object.assign(input, { type: "range", min: 0, max: 1, step: 0.05, value: vols[side] });
+    input.setAttribute("aria-label", `${side === "l" ? "Left" : "Right"} ear volume: ${name}`);
+    input.addEventListener("input", () => {
+      vols[side] = +input.value;
+      try { localStorage.setItem(`earshot-vol-${side}`, input.value); } catch (e) {}
+      apply();
+    });
+    label.append(`${side === "l" ? "L" : "R"} · ${name}`, input);
+    box.append(label);
+  }
+  return {
+    // call before giving the media element a new file
+    prepare(url) { if (usable && /^https?:/i.test(url)) media.crossOrigin = "anonymous"; },
+    on() {
+      active = true;
+      const g = build();
+      if (g && g.ctx.state === "suspended") g.ctx.resume();
+      box.hidden = !g;
+      apply();
+      return !!g;
+    },
+    off() { active = false; box.hidden = true; apply(); },
+  };
+}
+"""
 
 
 # The play bar and keyboard. Right hand orange, left hand blue, on the page
@@ -138,6 +203,7 @@ PLAYER = r"""
             title="Left ear: the recording. Right ear: Earshot. Best with headphones.">Compare</button>
   </div>
   <div id="compare-hint" hidden>&#127911; Left ear: the recording &nbsp;&middot;&nbsp; Right ear: Earshot</div>
+  <div id="ears" class="ears" hidden></div>
   <audio id="audio" src="__AUDIO__" preload="auto"></audio>
 </div>
 <style>
@@ -165,9 +231,14 @@ PLAYER = r"""
              padding: 6px 12px; background: #fff; color: #0f172a; cursor: pointer; flex: none; }
   #compare[aria-pressed=true] { background: #0f172a; color: #fff; border-color: #0f172a; }
   #compare-hint { font-size: 12px; color: #475569; text-align: center; margin: -4px 0 8px; }
+  .ears { display: flex; justify-content: center; gap: 16px; flex-wrap: wrap; padding: 0 12px 10px;
+          font-size: 12px; color: #475569; }
+  .ears label { display: flex; align-items: center; gap: 6px; }
+  .ears input { width: 110px; }
   [hidden] { display: none !important; }
 </style>
 <script>
+__MIXER__
 (() => {
   const NOTES = __NOTES__;              // id -> [start s, end s, MIDI pitch]
   const audio = document.getElementById("audio");
@@ -181,8 +252,10 @@ PLAYER = r"""
   const COMPARE = "__COMPARE__";
   const compareBtn = document.getElementById("compare");
   compareBtn.hidden = !COMPARE;
+  const ears = earMixer(audio, document.getElementById("ears"), "recording", "Earshot");
   compareBtn.addEventListener("click", () => {
     const on = compareBtn.getAttribute("aria-pressed") !== "true";
+    ears.prepare(on ? COMPARE : NORMAL);
     const t = audio.currentTime, playing = !audio.paused, rate = audio.playbackRate;
     audio.addEventListener("loadedmetadata", () => {
       audio.currentTime = t; audio.playbackRate = rate;
@@ -190,7 +263,10 @@ PLAYER = r"""
     }, { once: true });
     audio.src = on ? COMPARE : NORMAL;
     compareBtn.setAttribute("aria-pressed", String(on));
-    document.getElementById("compare-hint").hidden = !on;
+    // with the volume sliders showing, they say which ear is which
+    const sliders = on && ears.on();
+    if (!on) ears.off();
+    document.getElementById("compare-hint").hidden = !on || sliders;
   });
 
   // Each note: its element on the page and which hand (top staff = right hand).
