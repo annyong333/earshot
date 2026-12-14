@@ -8,6 +8,7 @@ from pathlib import Path
 
 from earshot.chords import Chord
 from earshot.fretting import Fretting, TabNote
+from earshot.render import EAR_MIXER_JS
 from earshot.tips import lesson_tips
 
 TUNING_NAMES = {0: "Standard", -1: "E♭ (half step down)", -2: "D (whole step down)"}
@@ -46,6 +47,7 @@ def build_player(out: Path, title: str, artist: str, video: str, fretting: Frett
     }
     page = TEMPLATE.replace("__TITLE__", html_lib.escape(f"{title} — guitar"))
     page = page.replace("__DATA__", json.dumps(data, separators=(",", ":")))
+    page = page.replace("__MIXER__", EAR_MIXER_JS)
     out.write_text(page, encoding="utf-8")
     return out
 
@@ -110,6 +112,10 @@ TEMPLATE = r"""<!doctype html>
   #sheet .bar:hover { fill: rgba(0, 0, 0, .04); }
   #sheet .bar.now { fill: rgba(240, 166, 64, .22); }
   label.follow { color: var(--muted); font-size: 13px; }
+  .ears { display: inline-flex; gap: 12px; flex-wrap: wrap; color: var(--muted); font-size: 13px; }
+  .ears label { display: inline-flex; align-items: center; gap: 6px; }
+  .ears input { width: 100px; }
+  [hidden] { display: none !important; }
   @media print {
     body { background: #fff; }
     .top, .controls, #neck, #tab { display: none !important; }
@@ -154,6 +160,7 @@ TEMPLATE = r"""<!doctype html>
   <span class="speed-label">Speed</span>
   <button data-rate="0.5">50%</button><button data-rate="0.75">75%</button><button data-rate="1" class="on">100%</button>
   <button id="compare" hidden title="Left ear: the isolated guitar. Right ear: Earshot. Best with headphones.">Compare</button>
+  <span id="ears" class="ears" hidden></span>
   <span class="play-only"><span class="speed-label">Zoom</span> <button id="zoomOut">−</button> <button id="zoomIn">+</button></span>
   <span class="sheet-only"><label class="follow"><input type="checkbox" id="follow" checked> Follow along</label>
     <button id="print">Print</button><button id="download">Download .txt</button></span>
@@ -573,10 +580,12 @@ function frame() {
 requestAnimationFrame(frame);
 
 // ---------- compare by ear ----------
+__MIXER__
 // The video goes quiet and a stereo track plays in step with it: the isolated
 // guitar in the left ear, Earshot's version in the right.
 const cmp = new Audio();
 cmp.preload = "auto";
+const ears = earMixer(cmp, document.getElementById("ears"), "guitar", "Earshot");
 const cmpBtn = document.getElementById("compare");
 cmpBtn.hidden = !D.compare;
 let comparing = false, lastSync = 0;
@@ -590,7 +599,8 @@ function syncCompare(force) {
 }
 cmpBtn.onclick = () => {
   comparing = !comparing;
-  if (comparing && !cmp.src) cmp.src = D.compare;
+  if (comparing && !cmp.src) { ears.prepare(D.compare); cmp.src = D.compare; }
+  if (comparing) ears.on(); else ears.off();
   video.muted = comparing;
   cmpBtn.classList.toggle("on", comparing);
   cmpBtn.textContent = comparing ? "🎧 L: guitar · R: Earshot" : "Compare";
