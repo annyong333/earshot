@@ -42,7 +42,8 @@ WORK = REPO / "work"
 LOCK = WORK / "worker.lock"
 NS = "es"
 FILES = {"guitar": ["guitar.html", "video.mp4"], "piano": ["piano.html", "piano.mp3"]}
-CLOUD_DAYS = 14   # files left in the cloud are deleted after this, even if never downloaded
+# Lesson files stay in the cloud until the song is deleted, so the website
+# can open them from anywhere (the phone keeps its own copy as well).
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 WORK.mkdir(exist_ok=True)
@@ -130,7 +131,7 @@ def vercel() -> str:
 
 def upload(path: Path, pathname: str) -> None:
     p = subprocess.run([vercel(), "blob", "put", str(path), "--access", "private",
-                        "--pathname", pathname, "--ttl-days", str(CLOUD_DAYS), "--force",
+                        "--pathname", pathname, "--force",
                         "--rw-token", CFG["blob_token"]],
                        capture_output=True, text=True, creationflags=NO_WINDOW)
     if p.returncode != 0:
