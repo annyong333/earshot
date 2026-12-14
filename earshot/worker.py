@@ -1,12 +1,16 @@
 """Earshot PC worker: makes the lessons the iPhone app asks for.
 
-The phone puts a YouTube link in the queue (server/api/songs.js). Every minute
-Task Scheduler runs this file; it takes each waiting song, runs the guitar
-and/or piano pipeline on this PC's graphics card, uploads the lesson files to
-private Blob storage, and sends a notification to the phone.
+The phone puts a YouTube link in the queue (server/api/songs.js). Task
+Scheduler starts this file once, hidden, when you sign in ("Earshot Worker",
+see scripts/install-worker-task.ps1), and it stays running: once a minute it
+takes each waiting song, runs the guitar and/or piano pipeline on this PC's
+graphics card, uploads the lesson files to private Blob storage, and sends a
+notification to the phone. (It used to be started fresh every minute instead;
+a program launched that often can flash a window over a full-screen game.)
 
-    pythonw -m earshot.worker          run everything waiting, then exit
-    python -m earshot.worker --push    send a test notification
+    python -m earshot.worker --forever   keep checking once a minute (what the task runs)
+    python -m earshot.worker             run everything waiting, then exit
+    python -m earshot.worker --push      send a test notification
 
 Settings live outside the repo in %USERPROFILE%\\.keys\\earshot-worker.json:
     {"kv_url": "...", "kv_token": "...",            Upstash (same database as appkit)
@@ -218,24 +222,76 @@ def drain() -> None:
             log.error("notification failed: %s", e)
 
 
+CHECK_EVERY = 60   # seconds between looks at the queue in --forever mode
+
+
+def pid_alive(pid: int) -> bool:
+    """Is a process with this id still running?"""
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    h = k32.OpenProcess(0x00100000, False, pid)   # SYNCHRONIZE
+    if not h:
+        return False
+    try:
+        return k32.WaitForSingleObject(h, 0) == 0x102   # WAIT_TIMEOUT: still running
+    finally:
+        k32.CloseHandle(h)
+
+
+def take_lock() -> bool:
+    """One worker at a time. A lock is stale if its owner has exited, or if it
+    hasn't been refreshed for 3 hours (the owner's id was reused after a reboot)."""
+    for _ in range(2):
+        try:
+            fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                owner = int(LOCK.read_text().strip() or 0)
+                fresh = time.time() - LOCK.stat().st_mtime < 3 * 3600
+            except (OSError, ValueError):
+                owner, fresh = 0, False
+            if owner and owner != os.getpid() and fresh and pid_alive(owner):
+                return False
+            LOCK.unlink(missing_ok=True)
+            continue
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        return True
+    return False
+
+
+def forever() -> None:
+    log.info("worker started (pid %s), checking every %ss", os.getpid(), CHECK_EVERY)
+    while True:
+        try:
+            os.utime(LOCK)   # keep the lock fresh so it never looks abandoned
+            drain()
+        except Exception as e:   # no internet yet, Upstash hiccup...: try again next time
+            log.error("worker error: %s\n%s", e, traceback.format_exc())
+        time.sleep(CHECK_EVERY)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--push", action="store_true", help="send a test notification")
-    if ap.parse_args().push:
+    ap.add_argument("--forever", action="store_true", help="keep running, checking once a minute")
+    args = ap.parse_args()
+    if args.push:
         print("sent to", push("Earshot test", "Notifications from your PC are working."), "device(s)")
         return
-    # one worker at a time: a song takes minutes, and the task starts every minute
+    if not take_lock():
+        return
     try:
-        fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        if time.time() - LOCK.stat().st_mtime < 3 * 3600:
-            return
-        LOCK.unlink()   # left behind by a crash hours ago
-        fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    try:
-        os.write(fd, str(os.getpid()).encode())
-        os.close(fd)
-        drain()
+        if args.forever:
+            forever()
+        else:
+            drain()
     except Exception as e:
         log.error("worker error: %s\n%s", e, traceback.format_exc())
     finally:
