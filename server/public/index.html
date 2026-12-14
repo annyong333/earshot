@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Earshot</title>
+<meta name="robots" content="noindex">
+<style>
+  :root {
+    --bg: #f2f2f7; --card: #fff; --text: #111; --muted: #6b7280; --line: #e5e7eb;
+    --tint: #2563eb; --tint-soft: #dbeafe; --warn: #c2410c; --bad: #dc2626; --ok: #16a34a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #000; --card: #1c1c1e; --text: #f5f5f7; --muted: #9ca3af; --line: #2c2c2e;
+            --tint: #60a5fa; --tint-soft: #1e3a5f; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 34px; margin: 8px 0 16px; }
+  .card { background: var(--card); border-radius: 16px; padding: 16px; }
+  button { font: inherit; border: 0; border-radius: 999px; padding: 8px 16px; cursor: pointer;
+           background: var(--tint-soft); color: var(--tint); }
+  button.primary { background: var(--tint); color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.plain { background: none; padding: 6px 8px; }
+  input[type=text], input[type=password] { font: inherit; width: 100%; border: 0; outline: 0;
+           background: transparent; color: var(--text); padding: 8px 0; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .grow { flex: 1; min-width: 0; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .toggle[aria-pressed=false] { background: none; }
+  .error { color: var(--bad); font-size: 14px; margin-top: 8px; }
+
+  .section { display: flex; justify-content: space-between; align-items: baseline;
+             margin: 28px 4px 8px; }
+  .section h2 { font-size: 18px; margin: 0; color: var(--muted); font-weight: 600; }
+  .pc { font-size: 14px; } .pc.on { color: var(--ok); } .pc.off { color: var(--warn); }
+
+  .list { background: var(--card); border-radius: 16px; overflow: hidden; }
+  .item { display: flex; gap: 12px; align-items: center; padding: 12px 16px; }
+  .item + .item { border-top: 1px solid var(--line); }
+  .item.pick { cursor: pointer; } .item.pick:hover { background: var(--bg); }
+  .thumb { position: relative; width: 112px; flex: none; aspect-ratio: 16/9; border-radius: 8px;
+           background: var(--line) center/cover; }
+  .thumb .len { position: absolute; right: 4px; bottom: 4px; background: rgba(0,0,0,.75); color: #fff;
+                font-size: 11px; padding: 1px 4px; border-radius: 4px; }
+  .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; display: -webkit-box;
+           -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .actions button { padding: 5px 12px; font-size: 14px; }
+  .del { color: var(--muted); font-size: 20px; line-height: 1; }
+  .empty { padding: 24px 16px; text-align: center; color: var(--muted); }
+  .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line);
+          border-top-color: var(--tint); border-radius: 50%; animation: spin 1s linear infinite;
+          vertical-align: -1px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  #results { margin-top: 12px; max-height: 60vh; overflow: auto; }
+
+  #lesson { position: fixed; inset: 0; background: var(--bg); display: none; flex-direction: column; z-index: 20; }
+  #lesson.open { display: flex; }
+  #lesson header { display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+                   padding-top: max(8px, env(safe-area-inset-top)); background: var(--card);
+                   border-bottom: 1px solid var(--line); }
+  #lesson header .title { -webkit-line-clamp: 1; }
+  #lesson iframe { flex: 1; width: 100%; border: 0; background: #fff; }
+  #lesson .status { flex: 1; display: grid; place-items: center; color: var(--muted); padding: 24px; text-align: center; }
+
+  #login { max-width: 420px; margin: 18vh auto 0; text-align: center; }
+  #login .card { margin-top: 16px; text-align: left; }
+</style>
+</head>
+<body>
+
+<div id="login" hidden>
+  <h1>Earshot</h1>
+  <p class="muted">Enter the passcode for your Earshot server (the same one the iPhone app uses).</p>
+  <form class="card" id="login-form">
+    <div class="row">
+      <input id="code" type="password" class="grow" placeholder="Passcode" autocomplete="current-password">
+      <button class="primary">Sign in</button>
+    </div>
+    <div class="error" id="login-error" hidden></div>
+  </form>
+</div>
+
+<main id="app" hidden>
+  <div class="row"><h1 class="grow">Earshot</h1><button class="plain muted" id="signout">Sign out</button></div>
+
+  <form class="card" id="add">
+    <div class="row">
+      <input id="q" type="text" class="grow" placeholder="Search YouTube or paste a link" autocomplete="off">
+      <button type="submit" id="go">Search</button>
+    </div>
+    <div id="picked"></div>
+    <div class="row" style="margin-top:8px">
+      <button type="button" class="toggle" data-part="guitar" aria-pressed="false">Guitar</button>
+      <button type="button" class="toggle" data-part="piano" aria-pressed="true">Piano</button>
+      <span class="grow"></span>
+      <button type="button" class="primary" id="make" disabled>Make lesson</button>
+    </div>
+    <div class="error" id="add-error" hidden></div>
+    <div id="results" class="list" hidden></div>
+  </form>
+
+  <div class="section"><h2>Songs</h2><span class="pc" id="pc"></span></div>
+  <div class="list" id="songs"><div class="empty">Loading…</div></div>
+</main>
+
+<div id="lesson">
+  <header>
+    <button class="plain" id="back">‹ Songs</button>
+    <div class="grow title" id="lesson-title"></div>
+    <span id="lesson-parts" class="row"></span>
+  </header>
+  <div class="status" id="lesson-status"></div>
+  <iframe id="frame" title="Lesson" hidden allow="autoplay; fullscreen"></iframe>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} },
+  };
+  let passcode = store.get("earshot-passcode") || "";
+  let songs = [];
+  let picked = null;          // { url, title, channel, videoId, length }
+  let pollTimer = null;
+
+  class Unauthorized extends Error {}
+  async function api(path, options = {}) {
+    const res = await fetch(`/api/${path}`, {
+      ...options,
+      headers: { "x-app-token": passcode, ...(options.body ? { "content-type": "application/json" } : {}) },
+    });
+    if (res.status === 401) throw new Unauthorized();
+    const type = res.headers.get("content-type") || "";
+    const data = type.includes("json") ? await res.json() : await res.text();
+    if (!res.ok) throw new Error((data && data.error) || `Something went wrong (${res.status})`);
+    return data;
+  }
+  const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
+
+  function el(tag, props = {}, ...kids) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+      if (k === "style") e.style.cssText = v;
+      else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+      else if (k === "class") e.className = v;
+      else e.setAttribute(k, v);
+    }
+    for (const kid of kids.flat()) if (kid != null && kid !== false) e.append(kid);
+    return e;
+  }
+  const thumb = (videoId, length) => el("div", { class: "thumb",
+    style: `background-image:url(https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/mqdefault.jpg)` },
+    length ? el("span", { class: "len" }, length) : null);
+  function showError(box, message) { box.textContent = message || ""; box.hidden = !message; }
+  const isLink = (s) => /^(https?:\/\/)?(www\.|m\.|music\.)?(youtube\.com|youtu\.be|youtube-nocookie\.com)\//i.test(s.trim());
+
+  // ---------- sign in ----------
+  function signedOut(message) {
+    passcode = ""; store.set("earshot-passcode", null);
+    clearTimeout(pollTimer);
+    $("app").hidden = true; $("login").hidden = false;
+    showError($("login-error"), message);
+    $("code").focus();
+  }
+  $("login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    passcode = $("code").value.trim();
+    if (!passcode) return;
+    try { await refresh(); store.set("earshot-passcode", passcode); start(); }
+    catch (err) { signedOut(err instanceof Unauthorized ? "That passcode isn't right." : err.message); }
+  });
+  $("signout").addEventListener("click", () => signedOut());
+
+  function start() { $("login").hidden = true; $("app").hidden = false; openFromHash(); }
+
+  // ---------- adding a song ----------
+  const parts = () => [...document.querySelectorAll(".toggle")]
+    .filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.dataset.part);
+  function updateMake() {
+    const linkTyped = isLink($("q").value);
+    $("go").textContent = linkTyped ? "Use link" : "Search";
+    $("make").disabled = !(picked && parts().length);
+  }
+  for (const b of document.querySelectorAll(".toggle")) b.addEventListener("click", () => {
+    b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") === "true" ? "false" : "true");
+    store.set("earshot-parts", parts().join(","));
+    updateMake();
+  });
+  const savedParts = store.get("earshot-parts");
+  if (savedParts) for (const b of document.querySelectorAll(".toggle"))
+    b.setAttribute("aria-pressed", savedParts.split(",").includes(b.dataset.part) ? "true" : "false");
+
+  function pick(p) {
+    picked = p;
+    $("results").hidden = true;
+    const box = $("picked");
+    box.replaceChildren();
+    if (p) box.append(el("div", { class: "item", style: "padding:12px 0 4px" },
+      p.videoId ? thumb(p.videoId, p.length) : null,
+      el("div", { class: "grow" }, el("div", { class: "title" }, p.title), el("div", { class: "muted" }, p.channel || "")),
+      el("button", { type: "button", class: "plain del", "aria-label": "Clear", onclick: () => { pick(null); $("q").focus(); } }, "×")));
+    updateMake();
+  }
+  $("q").addEventListener("input", () => { if (picked) pick(null); updateMake(); });
+  $("add").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const q = $("q").value.trim();
+    showError($("add-error"), "");
+    if (!q) return;
+    if (isLink(q)) {
+      const url = /^https?:/i.test(q) ? q : `https://${q}`;
+      const id = (url.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([A-Za-z0-9_-]{11})/) || [])[1];
+      pick({ url, title: "YouTube link", channel: url, videoId: id });
+      return;
+    }
+    const box = $("results");
+    box.hidden = false;
+    box.replaceChildren(el("div", { class: "empty" }, el("span", { class: "spin" }), "Searching…"));
+    try {
+      const { results } = await api(`search?q=${encodeURIComponent(q)}`);
+      box.replaceChildren(...(results.length ? results.map((r) => el("div", {
+        class: "item pick", onclick: () => pick({ url: `https://www.youtube.com/watch?v=${r.videoId}`, ...r }),
+      }, thumb(r.videoId, r.length),
+         el("div", { class: "grow" }, el("div", { class: "title" }, r.title), el("div", { class: "muted" }, r.channel))))
+        : [el("div", { class: "empty" }, "No videos found.")]));
+    } catch (err) {
+      if (err instanceof Unauthorized) return signedOut("Please sign in again.");
+      box.hidden = true; showError($("add-error"), err.message);
+    }
+  });
+  $("make").addEventListener("click", async () => {
+    if (!picked) return;
+    $("make").disabled = true;
+    showError($("add-error"), "");
+    try {
+      await post("songs", { url: picked.url, parts: parts() });
+      $("q").value = ""; pick(null);
+      await refresh();
+    } catch (err) {
+      if (err instanceof Unauthorized) return signedOut("Please sign in again.");
+      showError($("add-error"), err.message); updateMake();
+    }
+  });
+
+  // ---------- the song list ----------
+  function ago(ms) {
+    const m = Math.round((Date.now() - ms) / 60000);
+    if (m < 2) return "just now";
+    if (m < 60) return `${m} min ago`;
+    const h = Math.round(m / 60);
+    return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
+  }
+  function renderPc(lastSeen) {
+    const pc = $("pc");
+    const on = lastSeen && Date.now() - lastSeen < 3 * 60_000;
+    pc.className = `pc ${on ? "on" : "off"}`;
+    pc.textContent = !lastSeen ? "PC hasn't checked in yet" : on ? "PC is on" : `PC last seen ${ago(lastSeen)}`;
+  }
+  const PART_NAMES = { guitar: "Guitar", piano: "Piano" };
+  function renderSongs() {
+    const list = $("songs");
+    if (!songs.length) { list.replaceChildren(el("div", { class: "empty" }, "No songs yet. Search for one above.")); return; }
+    list.replaceChildren(...songs.map((s) => {
+      const name = s.title || `YouTube ${s.videoId}`;
+      let status;
+      if (s.status === "done") {
+        const inCloud = (s.files || []).map((f) => f.name);
+        status = el("div", { class: "actions" }, s.parts.filter((p) => inCloud.includes(`${p}.html`)).map((p) =>
+          el("button", { type: "button", onclick: () => openLesson(s.id, p) }, PART_NAMES[p])));
+      } else if (s.status === "failed") {
+        status = el("div", {}, el("div", { class: "error", style: "margin:2px 0 0" }, s.error || "Failed"),
+          el("div", { class: "actions" }, el("button", { type: "button", onclick: () => act({ retry: s.id }) }, "Try again")));
+      } else {
+        status = el("div", { class: "muted" }, s.status === "working" ? el("span", { class: "spin" }) : null,
+          s.step || "Waiting for your PC");
+      }
+      return el("div", { class: "item" }, thumb(s.videoId),
+        el("div", { class: "grow" },
+          el("div", { class: "title" }, name),
+          el("div", { class: "muted" }, [s.artist, s.parts.map((p) => PART_NAMES[p]).join(" + ")].filter(Boolean).join(" · ")),
+          status),
+        el("button", { type: "button", class: "plain del", "aria-label": `Delete ${name}`, title: "Delete",
+          onclick: () => { if (confirm(`Delete "${name}"? This removes it from the phone app's list too.`)) act({ remove: s.id }); } }, "×"));
+    }));
+  }
+  async function act(body) {
+    try { await post("songs", body); await refresh(); }
+    catch (err) { if (err instanceof Unauthorized) signedOut("Please sign in again."); else alert(err.message); }
+  }
+  async function refresh() {
+    const data = await api("songs");
+    songs = data.songs || [];
+    renderSongs(); renderPc(data.workerLastSeen);
+    clearTimeout(pollTimer);
+    const busy = songs.some((s) => s.status === "queued" || s.status === "working");
+    pollTimer = setTimeout(() => refresh().catch((err) => {
+      if (err instanceof Unauthorized) signedOut("Please sign in again.");
+    }), busy ? 5000 : 60000);
+  }
+
+  // ---------- a lesson ----------
+  let frameUrl = null;
+  async function openLesson(id, part, push = true) {
+    if (push) history.pushState({ id, part }, "", `#${id}/${part}`);
+    const song = songs.find((s) => s.id === id);
+    $("lesson").classList.add("open");
+    document.body.style.overflow = "hidden";
+    $("lesson-title").textContent = song ? (song.title || song.videoId) : "";
+    const others = $("lesson-parts");
+    others.replaceChildren(...(song ? song.parts.filter((p) => p !== part && (song.files || []).some((f) => f.name === `${p}.html`)) : [])
+      .map((p) => el("button", { type: "button", onclick: () => openLesson(id, p) }, PART_NAMES[p])));
+    $("frame").hidden = true;
+    $("lesson-status").hidden = false;
+    $("lesson-status").replaceChildren(el("span", {}, el("span", { class: "spin" }), "Loading the lesson…"));
+    try {
+      const { page, media } = await api(`lesson?id=${encodeURIComponent(id)}&part=${encodeURIComponent(part)}`);
+      const res = await fetch(page);
+      if (!res.ok) throw new Error("This lesson isn't in the cloud any more.");
+      let html = await res.text();
+      // the page names its sound or video file in quotes: src="piano.mp3", "video":"video.mp4"
+      for (const [name, url] of Object.entries(media)) html = html.split(`"${name}"`).join(`"${url}"`);
+      if (frameUrl) URL.revokeObjectURL(frameUrl);
+      frameUrl = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+      $("frame").src = frameUrl;
+      $("frame").hidden = false; $("lesson-status").hidden = true;
+    } catch (err) {
+      if (err instanceof Unauthorized) return signedOut("Please sign in again.");
+      $("lesson-status").textContent = err.message;
+    }
+  }
+  function closeLesson() {
+    $("lesson").classList.remove("open");
+    document.body.style.overflow = "";
+    $("frame").src = "about:blank";
+    if (frameUrl) { URL.revokeObjectURL(frameUrl); frameUrl = null; }
+  }
+  $("back").addEventListener("click", () => history.state ? history.back() : (history.replaceState(null, "", location.pathname), closeLesson()));
+  window.addEventListener("popstate", openFromHash);
+  function openFromHash() {
+    const m = location.hash.match(/^#([a-f0-9]{12})\/(piano|guitar)$/);
+    if (m) openLesson(m[1], m[2], false); else closeLesson();
+  }
+
+  // ---------- go ----------
+  updateMake();
+  if (!passcode) signedOut();
+  else refresh().then(start).catch((err) =>
+    err instanceof Unauthorized ? signedOut("Please sign in again.") : (start(), showError($("add-error"), err.message)));
+})();
+</script>
+</body>
+</html>

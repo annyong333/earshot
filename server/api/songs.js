@@ -6,7 +6,7 @@
 // GET  /api/songs?id=ID            -> song
 // GET  /api/songs?files=ID         -> { files: [{ name, size, url }] }  short-lived download links
 // POST /api/songs { url, parts }   -> song   (parts: ["guitar", "piano"])
-// POST /api/songs { downloaded: ID } -> { ok }  phone has the files; the cloud copy is deleted
+// POST /api/songs { downloaded: ID } -> { ok }  phone has the files (the cloud copy stays for the website)
 // POST /api/songs { retry: ID }    -> song   queue a failed song again
 // POST /api/songs { remove: ID }   -> { ok }  forget the song (and any cloud files)
 import { randomBytes } from "node:crypto";
@@ -51,7 +51,7 @@ export default async function handler(req, res) {
       if (req.query.files) {
         const song = await getSong(req.query.files);
         if (!song) return res.status(404).json({ error: "not found" });
-        if (song.status !== "done" || song.downloaded) return res.status(409).json({ error: "no files" });
+        if (song.status !== "done" || !song.files?.length) return res.status(409).json({ error: "no files" });
         const validUntil = Date.now() + LINK_MINUTES * 60_000;
         const token = await issueSignedToken({ pathname: "*", operations: ["get"], validUntil });
         const files = [];
@@ -73,7 +73,6 @@ export default async function handler(req, res) {
       const song = await getSong(body[action]);
       if (!song) return res.status(404).json({ error: "not found" });
       if (action === "downloaded") {
-        await deleteFiles(song);
         song.downloaded = true;
         await redis.set(k.song(song.id), JSON.stringify(song));
         return res.json({ ok: true });
