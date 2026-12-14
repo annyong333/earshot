@@ -10,7 +10,8 @@
 import { issueSignedToken, presignUrl } from "@vercel/blob";
 import { redis, k, guard, parse } from "./_kit.js";
 
-const MEDIA = { piano: ["piano.mp3"], guitar: ["video.mp4", "song.mp3"] };
+// sound or video each page refers to; *_compare.mp3 is the left/right ear comparison
+const MEDIA = { piano: ["piano.mp3", "piano_compare.mp3"], guitar: ["video.mp4", "song.mp3", "guitar_compare.mp3"] };
 const LINK_HOURS = 6;  // long enough to practise along without reloading
 
 export default async function handler(req, res) {

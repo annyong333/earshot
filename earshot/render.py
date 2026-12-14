@@ -92,8 +92,10 @@ def note_times(tk: verovio.toolkit, beats: np.ndarray, first: int) -> dict[str, 
 
 def render_html(musicxml: Path, out: Path, title: str,
                 timing: tuple[np.ndarray, int] | None = None, audio: str | None = None,
-                note: str | None = None) -> Path:
-    """`note`: a short remark shown above the music (e.g. where the notes came from)."""
+                note: str | None = None, compare: str | None = None) -> Path:
+    """`note`: a short remark shown above the music (e.g. where the notes came from).
+    `compare`: a stereo file with the recording in the left ear and Earshot's
+    version in the right, offered by the Compare button."""
     tk = _toolkit(musicxml)
     pages = _pages(tk)
     body = "\n".join(f'<div class="page">{svg}</div>' for svg in pages)
@@ -103,6 +105,7 @@ def render_html(musicxml: Path, out: Path, title: str,
     if timing is not None and audio:
         notes = note_times(tk, *timing)
         player = PLAYER.replace("__AUDIO__", html_lib.escape(audio)).replace(
+            "__COMPARE__", html_lib.escape(compare or "")).replace(
             "__NOTES__", json.dumps(notes, separators=(",", ":")))
     out.write_text(f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>{html_lib.escape(title)}</title>
@@ -131,7 +134,10 @@ PLAYER = r"""
       <option value="0.5">0.5&times;</option><option value="0.75">0.75&times;</option>
       <option value="1" selected>1&times;</option>
     </select>
+    <button id="compare" aria-pressed="false" hidden
+            title="Left ear: the recording. Right ear: Earshot. Best with headphones.">Compare</button>
   </div>
+  <div id="compare-hint" hidden>&#127911; Left ear: the recording &nbsp;&middot;&nbsp; Right ear: Earshot</div>
   <audio id="audio" src="__AUDIO__" preload="auto"></audio>
 </div>
 <style>
@@ -155,6 +161,11 @@ PLAYER = r"""
   #clock { font-variant-numeric: tabular-nums; font-size: 13px; color: #475569; min-width: 36px; }
   #seek { flex: 1; min-width: 0; }
   #speed { font-size: 14px; }
+  #compare { font: inherit; font-size: 14px; border: 1px solid #cbd5e1; border-radius: 999px;
+             padding: 6px 12px; background: #fff; color: #0f172a; cursor: pointer; flex: none; }
+  #compare[aria-pressed=true] { background: #0f172a; color: #fff; border-color: #0f172a; }
+  #compare-hint { font-size: 12px; color: #475569; text-align: center; margin: -4px 0 8px; }
+  [hidden] { display: none !important; }
 </style>
 <script>
 (() => {
@@ -163,6 +174,24 @@ PLAYER = r"""
   const play = document.getElementById("play");
   const seek = document.getElementById("seek");
   const clock = document.getElementById("clock");
+
+  // Compare: switch to the stereo file with the recording in the left ear and
+  // Earshot in the right, keeping the place, speed and play/pause.
+  const NORMAL = audio.getAttribute("src");
+  const COMPARE = "__COMPARE__";
+  const compareBtn = document.getElementById("compare");
+  compareBtn.hidden = !COMPARE;
+  compareBtn.addEventListener("click", () => {
+    const on = compareBtn.getAttribute("aria-pressed") !== "true";
+    const t = audio.currentTime, playing = !audio.paused, rate = audio.playbackRate;
+    audio.addEventListener("loadedmetadata", () => {
+      audio.currentTime = t; audio.playbackRate = rate;
+      if (playing) audio.play();
+    }, { once: true });
+    audio.src = on ? COMPARE : NORMAL;
+    compareBtn.setAttribute("aria-pressed", String(on));
+    document.getElementById("compare-hint").hidden = !on;
+  });
 
   // Each note: its element on the page and which hand (top staff = right hand).
   const notes = [];
