@@ -35,6 +35,47 @@ def _prepare(source: str) -> tuple[Path, Path]:
     return wav, song_dir
 
 
+def _sounding_share(wav: Path, quiet_db: float = -35.0) -> float:
+    """Share of the song's seconds in which this track is clearly audible."""
+    import soundfile as sf
+
+    y, sr = sf.read(str(wav), dtype="float32", always_2d=True)
+    y = y.mean(axis=1)
+    frames = y[:len(y) // sr * sr].reshape(-1, sr)
+    db = 20 * np.log10(np.sqrt((frames ** 2).mean(axis=1)) + 1e-9)
+    return float(np.mean(db > quiet_db)) if len(db) else 0.0
+
+
+def _stem_for(song_dir: Path, name: str, weak: float = 0.3) -> tuple[Path, str | None]:
+    """The track to transcribe for `name` ("piano" or "guitar"), plus a note for
+    the lesson when it isn't just that instrument's own track.
+
+    The splitter only knows a plain acoustic piano and guitar. Electric
+    pianos, organs, synths and some guitars (nylon-string, heavy effects) all
+    land in "other". When the instrument's own track is nearly silent but
+    "other" is busy (Alligator Song: piano 9%, other 96% of the song), the
+    lesson is made from the two together. A song with a clear piano or guitar
+    keeps its clean track, since "other" also holds strings, horns and pads."""
+    own, other = song_dir / f"{name}.wav", song_dir / "other.wav"
+    if not other.exists():
+        return own, None
+    own_share, other_share = _sounding_share(own), _sounding_share(other)
+    print(f"{name} track audible {own_share:.0%} of the song, other {other_share:.0%}")
+    if own_share >= weak or other_share < 2 * own_share:
+        return own, None
+    mixed = song_dir / f"{name}_with_other.wav"
+    if not mixed.exists():
+        import soundfile as sf
+
+        a, sr = sf.read(str(own), dtype="float32", always_2d=True)
+        b, _ = sf.read(str(other), dtype="float32", always_2d=True)
+        n = min(len(a), len(b))
+        sf.write(str(mixed), a[:n] + b[:n], sr)
+    kind = "keyboard" if name == "piano" else "guitar"
+    return mixed, (f"Little plain {name} was found in this recording, so this lesson also "
+                   f"includes the other instruments, such as electric {kind}s.")
+
+
 def _beats(wav: Path, song_dir: Path) -> tuple[np.ndarray, np.ndarray]:
     beats_file = song_dir / "beats.json"
     if beats_file.exists():
@@ -63,9 +104,9 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "",
     "open" or "lead" uses one for the whole song."""
     wav, song_dir = _prepare(source)
     title = title or wav.stem
-    stem = song_dir / "guitar.wav"
+    stem, _ = _stem_for(song_dir, "guitar")
 
-    notes_file = song_dir / "guitar_notes.json"
+    notes_file = song_dir / f"{stem.stem}_notes.json"
     if notes_file.exists():
         notes = [Note(**n) for n in json.loads(notes_file.read_text())["notes"]]
     else:
@@ -116,17 +157,18 @@ def piano_score(source: str, title: str | None = None) -> Path:
     song_dir = WORK / wav.stem
     title = title or wav.stem
 
-    stem = song_dir / "piano.wav"
-    if not stem.exists():
+    if not (song_dir / "piano.wav").exists():
         separate(wav, song_dir)
+    stem, note = _stem_for(song_dir, "piano")
 
-    notes_file = song_dir / "piano_notes.json"
+    notes_file = song_dir / f"{stem.stem}_notes.json"
+    raw_midi = song_dir / f"{stem.stem}_raw.mid"
     if notes_file.exists():
         notes = [Note(**n) for n in json.loads(notes_file.read_text())]
     else:
-        notes, _ = transcribe_piano(stem, song_dir / "piano_raw.mid")
+        notes, _ = transcribe_piano(stem, raw_midi)
         notes_file.write_text(json.dumps([asdict(n) for n in notes]))
-    pedals = pedals_from_midi(song_dir / "piano_raw.mid")
+    pedals = pedals_from_midi(raw_midi)
     notes = keep_real_attacks(notes, stem)
     notes = merge_false_repeats(notes, stem)
 
@@ -148,7 +190,8 @@ def piano_score(source: str, title: str | None = None) -> Path:
     # beats, so they line up with the original recording.
     midi = write_performance_midi(placed, grid, song_dir / "piano.mid", pedals)
     to_mp3(midi_to_wav_array(midi), song_dir / "piano.mp3")
-    html = render_html(xml, song_dir / "piano.html", title, timing=grid, audio="piano.mp3")
+    html = render_html(xml, song_dir / "piano.html", title, timing=grid, audio="piano.mp3",
+                       note=note)
     print(f"Wrote {xml}, {midi}, piano.mp3 and {html}")
     return html
 

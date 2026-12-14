@@ -91,10 +91,14 @@ def note_times(tk: verovio.toolkit, beats: np.ndarray, first: int) -> dict[str, 
 
 
 def render_html(musicxml: Path, out: Path, title: str,
-                timing: tuple[np.ndarray, int] | None = None, audio: str | None = None) -> Path:
+                timing: tuple[np.ndarray, int] | None = None, audio: str | None = None,
+                note: str | None = None) -> Path:
+    """`note`: a short remark shown above the music (e.g. where the notes came from)."""
     tk = _toolkit(musicxml)
     pages = _pages(tk)
     body = "\n".join(f'<div class="page">{svg}</div>' for svg in pages)
+    if note:
+        body = f'<p class="source-note">{html_lib.escape(note)}</p>\n' + body
     player = ""
     if timing is not None and audio:
         notes = note_times(tk, *timing)
@@ -108,6 +112,8 @@ def render_html(musicxml: Path, out: Path, title: str,
   .page {{ background: #fff; max-width: 1000px; margin: 0 auto 16px; padding: 16px; border-radius: 8px;
            box-shadow: 0 1px 4px rgba(0,0,0,.15); }}
   .page > svg {{ width: 100%; height: auto; }}
+  .source-note {{ max-width: 1000px; margin: 12px auto; padding: 10px 16px; box-sizing: border-box;
+           background: #fff7ed; color: #9a3412; border-radius: 8px; font-size: 14px; }}
 </style></head><body>{body}{player}</body></html>""", encoding="utf-8")
     return out
 
