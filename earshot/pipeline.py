@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
 
 from earshot.audio import media_offset, midi_to_wav_array, side_by_side, to_mp3
-from earshot.cleanup import keep_real_attacks, merge_false_repeats
+from earshot.cleanup import drop_faint_notes, keep_real_attacks, merge_false_repeats, playback_velocity
 from earshot.beats import steady_beats, track_beats
 from earshot.chords import detect_chords, tidy_chords
 from earshot.download import fetch_audio, fetch_video
@@ -16,7 +16,7 @@ from earshot.fretting import best_fretting, mark_legato
 from earshot.guitar import join_bends, keep_plucked_notes, transcribe_guitar
 from earshot.player import build_player
 from earshot.shapes import apply_shape_fingers
-from earshot.notation import build_score, write_performance_midi
+from earshot.notation import beats_to_time, build_score, write_performance_midi
 from earshot.piano import Note, pedals_from_midi, transcribe_piano
 from earshot.render import render_html
 from earshot.separate import separate
@@ -173,7 +173,7 @@ def piano_score(source: str, title: str | None = None) -> Path:
         notes, _ = transcribe_piano(stem, raw_midi)
         notes_file.write_text(json.dumps([asdict(n) for n in notes]))
     pedals = pedals_from_midi(raw_midi)
-    notes = keep_real_attacks(notes, stem)
+    notes = drop_faint_notes(keep_real_attacks(notes, stem), stem)
     notes = merge_false_repeats(notes, stem)
 
     beats_file = song_dir / "beats.json"
@@ -191,7 +191,11 @@ def piano_score(source: str, title: str | None = None) -> Path:
     score, placed, grid = build_score(notes, beats, title, pedals, chords=chords)
     xml = Path(score.write("musicxml", fp=str(song_dir / "piano.musicxml")))
     # MIDI and MP3 play the written notes, but timed to the real performance's
-    # beats, so they line up with the original recording.
+    # beats, so they line up with the original recording; notes that are soft
+    # in the recording are played soft.
+    placed = [replace(p, velocity=playback_velocity(
+                  p.velocity, p.pitch, beats_to_time(p.start + grid[1], grid[0]), stem))
+              for p in placed]
     midi = write_performance_midi(placed, grid, song_dir / "piano.mid", pedals)
     played = midi_to_wav_array(midi)
     to_mp3(played, song_dir / "piano.mp3")

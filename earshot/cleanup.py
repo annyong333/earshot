@@ -48,6 +48,57 @@ def _rise(db: np.ndarray, fps: float, pitch: int, t: float) -> float:
     return float(after - before)
 
 
+def _level_below_loudest(db: np.ndarray, fps: float, pitch: int, t: float,
+                         window: float = 0.15) -> float:
+    """How many dB quieter `pitch` is than the loudest pitch, just after `t`,
+    in the recording itself (each semitone's peak over `window` seconds)."""
+    f = int(t * fps)
+    seg = db[:, f:f + max(int(window * fps), 1)]
+    if seg.shape[1] == 0:
+        return -99.0
+    by_semitone = seg.max(axis=1).reshape(88, BINS_PER_SEMITONE).max(axis=1)
+    return float(by_semitone[pitch - LOWEST] - by_semitone.max())
+
+
+LOW_PITCH = 48   # below C3 a piano note's fundamental is weak: it reads quiet even when played clearly
+
+
+def drop_faint_notes(notes: list[Note], wav_path: Path, faint: float = 20.0) -> list[Note]:
+    """Drop notes that are barely there in the recording.
+
+    The piano model's own loudness estimate squeezes everything into a narrow
+    range, so leftovers in the separated track (echoes of earlier notes, a
+    little of the singer's voice) came through at nearly normal loudness and
+    stood out as notes that don't fit (Passenger Seat 1:16-1:18: repeated E5s
+    25 dB below what was actually playing). A note more than `faint` dB below
+    the loudest pitch sounding then, measured in the recording, is dropped;
+    notes below C3 are kept (see LOW_PITCH)."""
+    db, fps = _pitch_db(wav_path)
+    out = [n for n in notes
+           if n.pitch < LOW_PITCH or -_level_below_loudest(db, fps, n.pitch, n.start) <= faint]
+    print(f"Dropped {len(notes) - len(out)} notes too faint in the recording; {len(out)} remain")
+    return out
+
+
+def playback_velocity(velocity: int, pitch: int, t: float, wav_path: Path,
+                      soften_from: float = 6.0, most: float = 14.0) -> int:
+    """How hard to play a note in Earshot's audio so soft notes stay soft.
+
+    A note more than `soften_from` dB below the loudest pitch sounding then in
+    the recording is played softer by about the same amount (up to `most` dB;
+    a synth's loudness goes roughly as 40 log10 velocity). Only the audio
+    uses this: the score's own clean-up (which drops soft, short notes) keeps
+    the model's loudness. `t` may be a little off (snapped to the beat), so
+    the look starts slightly before it."""
+    if pitch < LOW_PITCH:
+        return velocity
+    db, fps = _pitch_db(wav_path)
+    below = -_level_below_loudest(db, fps, pitch, max(t - 0.05, 0), window=0.2)
+    if below <= soften_from:
+        return velocity
+    return max(1, int(round(velocity * 10 ** (-(min(below, soften_from + most) - soften_from) / 40))))
+
+
 def merge_false_repeats(notes: list[Note], wav_path: Path, small_rise: float = 3.0,
                         quick_rise: float = 6.0, quick_gap: float = 0.2) -> list[Note]:
     """Merge re-strikes that show no real jump in loudness into the previous note."""
