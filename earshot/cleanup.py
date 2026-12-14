@@ -123,7 +123,7 @@ def merge_false_repeats(notes: list[Note], wav_path: Path, small_rise: float = 3
 def keep_real_attacks(notes: list[Note], wav_path: Path, max_offset: float = 0.06,
                       sensitivity: float = 0.1, relative_loudness: float = 0.6,
                       neighbourhood: float = 0.75, own_rise: float = 6.0,
-                      typical_share: float = 0.9) -> list[Note]:
+                      typical_share: float = 0.9, clearly_heard: float = 12.0) -> list[Note]:
     """Keep only notes that a key press could have made.
 
     The piano model reports many notes that were never struck: echoes of real
@@ -150,9 +150,17 @@ def keep_real_attacks(notes: list[Note], wav_path: Path, max_offset: float = 0.0
     struck, loud = [], []
     for n in notes:
         on_attack = len(attacks) > 0 and np.min(np.abs(attacks - n.start)) <= max_offset
-        struck.append(on_attack or _rise(db, fps, n.pitch, n.start) >= own_rise)
+        rises = _rise(db, fps, n.pitch, n.start) >= own_rise
+        struck.append(on_attack or rises)
         local_max = vels[np.abs(starts - n.start) <= neighbourhood].max()
-        loud.append(n.velocity >= relative_loudness * local_max)
+        # The model's loudness for a note can be far too low: in Oh My Mother
+        # real notes only 8 dB below the loudest pitch, with a clear attack,
+        # were rated 33 against 56 and dropped (missing notes you could hear).
+        # So a note that the recording itself shows is loud (within
+        # `clearly_heard` dB of the loudest pitch) and freshly struck counts as
+        # loud too. Echoes fail this: they only fade, so their pitch doesn't rise.
+        heard = rises and _level_below_loudest(db, fps, n.pitch, n.start) >= -clearly_heard
+        loud.append(n.velocity >= relative_loudness * local_max or heard)
     struck, loud = np.array(struck), np.array(loud)
     # 3. A note played about as hard as the song's typical note is real even
     #    when neither test 1 check sees it: in a fast run under the pedal the
