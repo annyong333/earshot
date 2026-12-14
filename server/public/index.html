@@ -271,11 +271,13 @@
     if (!songs.length) { list.replaceChildren(el("div", { class: "empty" }, "No songs yet. Search for one above.")); return; }
     list.replaceChildren(...songs.map((s) => {
       const name = s.title || `YouTube ${s.videoId}`;
-      let status;
+      let status, ready = [];
       if (s.status === "done") {
         const inCloud = (s.files || []).map((f) => f.name);
-        status = el("div", { class: "actions" }, s.parts.filter((p) => inCloud.includes(`${p}.html`)).map((p) =>
-          el("button", { type: "button", onclick: () => openLesson(s.id, p) }, PART_NAMES[p])));
+        ready = s.parts.filter((p) => inCloud.includes(`${p}.html`));
+        status = el("div", { class: "actions" }, ready.map((p) =>
+          el("button", { type: "button", class: "primary",
+            onclick: (e) => { e.stopPropagation(); openLesson(s.id, p); } }, `Open ${p} lesson ›`)));
       } else if (s.status === "failed") {
         status = el("div", {}, el("div", { class: "error", style: "margin:2px 0 0" }, s.error || "Failed"),
           el("div", { class: "actions" }, el("button", { type: "button", onclick: () => act({ retry: s.id }) }, "Try again")));
@@ -283,13 +285,15 @@
         status = el("div", { class: "muted" }, s.status === "working" ? el("span", { class: "spin" }) : null,
           s.step || "Waiting for your PC");
       }
-      return el("div", { class: "item" }, thumb(s.videoId),
+      // tapping anywhere on a finished song opens its (first) lesson
+      return el("div", { class: ready.length ? "item pick" : "item",
+        onclick: () => { if (ready.length) openLesson(s.id, ready[0]); } }, thumb(s.videoId),
         el("div", { class: "grow" },
           el("div", { class: "title" }, name),
           el("div", { class: "muted" }, [s.artist, s.parts.map((p) => PART_NAMES[p]).join(" + ")].filter(Boolean).join(" · ")),
           status),
         el("button", { type: "button", class: "plain del", "aria-label": `Delete ${name}`, title: "Delete",
-          onclick: () => { if (confirm(`Delete "${name}"? This removes it from the phone app's list too.`)) act({ remove: s.id }); } }, "×"));
+          onclick: (e) => { e.stopPropagation(); if (confirm(`Delete "${name}"? This removes it from the phone app's list too.`)) act({ remove: s.id }); } }, "×"));
     }));
   }
   async function act(body) {
