@@ -117,7 +117,6 @@
     <span id="lesson-parts" class="row"></span>
   </header>
   <div class="status" id="lesson-status"></div>
-  <iframe id="frame" title="Lesson" hidden allow="autoplay; fullscreen"></iframe>
 </div>
 
 <script>
@@ -312,17 +311,25 @@
   }
 
   // ---------- a lesson ----------
-  let frameUrl = null;
-  async function openLesson(id, part, push = true) {
-    if (push) history.pushState({ id, part }, "", `#${id}/${part}`);
+  let frameUrl = null, opening = 0;   // opening: which open is current (a slow one may be overtaken)
+  // A fresh frame for every lesson: loading a new page into an existing frame
+  // counts as a step in the browser's history, so Back would take two taps.
+  function dropFrame() {
+    $("frame")?.remove();
+    if (frameUrl) { URL.revokeObjectURL(frameUrl); frameUrl = null; }
+  }
+  // how: "push" (from the list), "replace" (switching guitar/piano), "none" (Back/Forward)
+  async function openLesson(id, part, how = "push") {
+    if (how !== "none") history[how === "push" ? "pushState" : "replaceState"]({ id, part }, "", `#${id}/${part}`);
     const song = songs.find((s) => s.id === id);
     $("lesson").classList.add("open");
     document.body.style.overflow = "hidden";
     $("lesson-title").textContent = song ? (song.title || song.videoId) : "";
     const others = $("lesson-parts");
     others.replaceChildren(...(song ? song.parts.filter((p) => p !== part && (song.files || []).some((f) => f.name === `${p}.html`)) : [])
-      .map((p) => el("button", { type: "button", onclick: () => openLesson(id, p) }, PART_NAMES[p])));
-    $("frame").hidden = true;
+      .map((p) => el("button", { type: "button", onclick: () => openLesson(id, p, "replace") }, PART_NAMES[p])));
+    dropFrame();
+    const mine = ++opening;
     $("lesson-status").hidden = false;
     $("lesson-status").replaceChildren(el("span", {}, el("span", { class: "spin" }), "Loading the lesson…"));
     try {
@@ -330,28 +337,31 @@
       const res = await fetch(page);
       if (!res.ok) throw new Error("This lesson isn't in the cloud any more.");
       let html = await res.text();
+      if (mine !== opening) return;   // closed, or another lesson opened meanwhile
       // the page names its sound or video file in quotes: src="piano.mp3", "video":"video.mp4"
       for (const [name, url] of Object.entries(media)) html = html.split(`"${name}"`).join(`"${url}"`);
-      if (frameUrl) URL.revokeObjectURL(frameUrl);
+      dropFrame();
       frameUrl = URL.createObjectURL(new Blob([html], { type: "text/html" }));
-      $("frame").src = frameUrl;
-      $("frame").hidden = false; $("lesson-status").hidden = true;
+      const frame = el("iframe", { id: "frame", title: "Lesson", allow: "autoplay; fullscreen" });
+      frame.src = frameUrl;          // set before it joins the page, so no history step
+      $("lesson").append(frame);
+      $("lesson-status").hidden = true;
     } catch (err) {
       if (err instanceof Unauthorized) return signedOut("Please sign in again.");
-      $("lesson-status").textContent = err.message;
+      if (mine === opening) $("lesson-status").textContent = err.message;
     }
   }
   function closeLesson() {
     $("lesson").classList.remove("open");
     document.body.style.overflow = "";
-    $("frame").src = "about:blank";
-    if (frameUrl) { URL.revokeObjectURL(frameUrl); frameUrl = null; }
+    opening++;
+    dropFrame();
   }
   $("back").addEventListener("click", () => history.state ? history.back() : (history.replaceState(null, "", location.pathname), closeLesson()));
   window.addEventListener("popstate", openFromHash);
   function openFromHash() {
     const m = location.hash.match(/^#([a-f0-9]{12})\/(piano|guitar)$/);
-    if (m) openLesson(m[1], m[2], false); else closeLesson();
+    if (m) openLesson(m[1], m[2], "none"); else closeLesson();
   }
 
   // ---------- go ----------
