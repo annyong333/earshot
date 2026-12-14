@@ -27,10 +27,12 @@ def _marks(n: TabNote) -> str:
 
 def build_player(out: Path, title: str, artist: str, video: str, fretting: Fretting,
                  chords: list[Chord], beats: list[float], downbeats: list[float],
-                 video_offset: float = 0.0) -> Path:
+                 video_offset: float = 0.0, compare: str | None = None) -> Path:
+    """`compare`: a stereo file with the isolated guitar in the left ear and
+    Earshot's version in the right, offered by the Compare button."""
     capo, shift = fretting.capo, fretting.tuning_shift
     data = {
-        "title": title, "artist": artist, "video": video,
+        "title": title, "artist": artist, "video": video, "compare": compare or "",
         "offset": round(video_offset, 3),   # seconds the video's sound runs late
         "capo": capo,
         "capoText": f"{_ordinal(capo)} fret" if capo else "None",
@@ -151,6 +153,7 @@ TEMPLATE = r"""<!doctype html>
   <button id="back">⟲ 5 s</button>
   <span class="speed-label">Speed</span>
   <button data-rate="0.5">50%</button><button data-rate="0.75">75%</button><button data-rate="1" class="on">100%</button>
+  <button id="compare" hidden title="Left ear: the isolated guitar. Right ear: Earshot. Best with headphones.">Compare</button>
   <span class="play-only"><span class="speed-label">Zoom</span> <button id="zoomOut">−</button> <button id="zoomIn">+</button></span>
   <span class="sheet-only"><label class="follow"><input type="checkbox" id="follow" checked> Follow along</label>
     <button id="print">Print</button><button id="download">Download .txt</button></span>
@@ -568,6 +571,36 @@ function frame() {
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
+
+// ---------- compare by ear ----------
+// The video goes quiet and a stereo track plays in step with it: the isolated
+// guitar in the left ear, Earshot's version in the right.
+const cmp = new Audio();
+cmp.preload = "auto";
+const cmpBtn = document.getElementById("compare");
+cmpBtn.hidden = !D.compare;
+let comparing = false, lastSync = 0;
+function syncCompare(force) {
+  if (!comparing) return;
+  const want = Math.max(0, video.currentTime - D.offset);
+  if (force || Math.abs(cmp.currentTime - want) > 0.15) cmp.currentTime = want;
+  cmp.playbackRate = video.playbackRate;
+  if (video.paused && !cmp.paused) cmp.pause();
+  if (!video.paused && cmp.paused) cmp.play().catch(() => {});
+}
+cmpBtn.onclick = () => {
+  comparing = !comparing;
+  if (comparing && !cmp.src) cmp.src = D.compare;
+  video.muted = comparing;
+  cmpBtn.classList.toggle("on", comparing);
+  cmpBtn.textContent = comparing ? "🎧 L: guitar · R: Earshot" : "Compare";
+  if (comparing) syncCompare(true); else cmp.pause();
+};
+for (const ev of ["play", "pause", "seeked", "ratechange"]) video.addEventListener(ev, () => syncCompare(true));
+(function keepInStep() {
+  if (comparing && !video.paused && performance.now() - lastSync > 500) { lastSync = performance.now(); syncCompare(false); }
+  requestAnimationFrame(keepInStep);
+})();
 </script>
 </body></html>
 """

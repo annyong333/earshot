@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from earshot.audio import media_offset, midi_to_wav_array, to_mp3
+from earshot.audio import media_offset, midi_to_wav_array, side_by_side, to_mp3
 from earshot.cleanup import keep_real_attacks, merge_false_repeats
 from earshot.beats import steady_beats, track_beats
 from earshot.chords import detect_chords, tidy_chords
@@ -132,7 +132,10 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "",
                                    end=max(n.end, n.start + 0.25)) for n in fretting.notes]
     pm.instruments.append(inst)
     pm.write(str(song_dir / "guitar.mid"))
-    to_mp3(midi_to_wav_array(song_dir / "guitar.mid", program=25), song_dir / "guitar.mp3")
+    played = midi_to_wav_array(song_dir / "guitar.mid", program=25)
+    to_mp3(played, song_dir / "guitar.mp3")
+    # left ear: the isolated guitar; right ear: Earshot's version
+    to_mp3(side_by_side(stem, played), song_dir / "guitar_compare.mp3")
 
     video = song_dir / "video.mp4"
     try:
@@ -144,7 +147,8 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "",
     offset = media_offset(wav, video)
     print(f"Video sound is {offset * 1000:+.0f} ms from the transcribed audio")
     out = build_player(song_dir / "guitar.html", title, artist, video.name, fretting,
-                       chords, beats.tolist(), downbeats.tolist(), offset)
+                       chords, beats.tolist(), downbeats.tolist(), offset,
+                       compare="guitar_compare.mp3")
     print(f"Wrote {out}")
     return out
 
@@ -189,9 +193,12 @@ def piano_score(source: str, title: str | None = None) -> Path:
     # MIDI and MP3 play the written notes, but timed to the real performance's
     # beats, so they line up with the original recording.
     midi = write_performance_midi(placed, grid, song_dir / "piano.mid", pedals)
-    to_mp3(midi_to_wav_array(midi), song_dir / "piano.mp3")
+    played = midi_to_wav_array(midi)
+    to_mp3(played, song_dir / "piano.mp3")
+    # left ear: the isolated piano (or keyboards); right ear: Earshot's version
+    to_mp3(side_by_side(stem, played), song_dir / "piano_compare.mp3")
     html = render_html(xml, song_dir / "piano.html", title, timing=grid, audio="piano.mp3",
-                       note=note)
+                       note=note, compare="piano_compare.mp3")
     print(f"Wrote {xml}, {midi}, piano.mp3 and {html}")
     return html
 

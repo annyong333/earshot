@@ -57,6 +57,31 @@ def midi_to_wav_array(midi_path: Path, program: int = 0) -> np.ndarray:
     return np.concatenate(chunks).reshape(-1, 2)
 
 
+def side_by_side(recording: Path, generated: np.ndarray) -> np.ndarray:
+    """Stereo for comparing by ear: the isolated recording in the left ear,
+    Earshot's version (`generated`, stereo at SR) in the right. Both start at
+    the same moment of the song and are brought to the same loudness."""
+    import soundfile as sf
+
+    rec, sr = sf.read(str(recording), dtype="float32", always_2d=True)
+    rec = rec.mean(axis=1)
+    if sr != SR:
+        import librosa
+        rec = librosa.resample(rec, orig_sr=sr, target_sr=SR)
+    gen = generated.mean(axis=1)
+    n = max(len(rec), len(gen))
+    rec, gen = np.pad(rec, (0, n - len(rec))), np.pad(gen, (0, n - len(gen)))
+
+    def level(x: np.ndarray) -> float:
+        # loudness of the busier moments (0.1 s pieces, 75th percentile), so
+        # silences and the odd loud hit don't skew the match
+        frames = np.sqrt((x[: len(x) // 4410 * 4410].reshape(-1, 4410) ** 2).mean(axis=1))
+        return float(np.percentile(frames, 75)) if frames.size else 1.0
+
+    gen = gen * (level(rec) / (level(gen) or 1.0))
+    return np.stack([rec, gen], axis=1)
+
+
 def to_mp3(audio: np.ndarray | Path, out: Path, sr: int = SR) -> Path:
     """Write float stereo samples (or an existing audio file) as an MP3."""
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()

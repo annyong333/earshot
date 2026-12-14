@@ -41,7 +41,8 @@ CFG = json.loads((KEYS / "earshot-worker.json").read_text(encoding="utf-8-sig"))
 WORK = REPO / "work"
 LOCK = WORK / "worker.lock"
 NS = "es"
-FILES = {"guitar": ["guitar.html", "video.mp4"], "piano": ["piano.html", "piano.mp3"]}
+FILES = {"guitar": ["guitar.html", "video.mp4", "guitar_compare.mp3"],
+         "piano": ["piano.html", "piano.mp3", "piano_compare.mp3"]}
 # Lesson files stay in the cloud until the song is deleted, so the website
 # can open them from anywhere (the phone keeps its own copy as well).
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
