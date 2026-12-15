@@ -20,7 +20,7 @@ from earshot.notation import beats_to_time, build_score, write_performance_midi
 from earshot.piano import Note, pedals_from_midi, transcribe_piano
 from earshot.render import render_html
 from earshot.separate import separate
-from earshot.mvsep import piano_track as mvsep_piano_track
+from earshot.mvsep import piano_track as mvsep_piano_track, transkun_midi
 
 WORK = Path("work")
 
@@ -154,6 +154,21 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "",
     return out
 
 
+def notes_from_transkun(midi: Path) -> list[Note]:
+    """Transkun's notes, with its loudness rescaled to Earshot's own detector's
+    (Transkun's typical note is about 25 of 127, Earshot's about 56), since the
+    clean-up steps use fixed loudness limits tuned on Earshot's detector."""
+    import pretty_midi
+
+    found = [n for inst in pretty_midi.PrettyMIDI(str(midi)).instruments for n in inst.notes]
+    if not found:
+        return []
+    scale = 56 / max(float(np.median([n.velocity for n in found])), 1.0)
+    return sorted((Note(pitch=n.pitch, start=n.start, end=n.end,
+                        velocity=int(min(127, max(1, round(n.velocity * scale)))))
+                   for n in found), key=lambda n: n.start)
+
+
 def piano_score(source: str, title: str | None = None) -> Path:
     """`source` is a YouTube link, a yt-dlp search, or a local audio file."""
     wav = Path(source) if Path(source).exists() else None
@@ -170,13 +185,19 @@ def piano_score(source: str, title: str | None = None) -> Path:
     if stem is None or _sounding_share(stem) < 0.3:
         stem, note = _stem_for(song_dir, "piano")
 
-    notes_file = song_dir / f"{stem.stem}_notes.json"
-    raw_midi = song_dir / f"{stem.stem}_raw.mid"
-    if notes_file.exists():
-        notes = [Note(**n) for n in json.loads(notes_file.read_text())]
+    # Notes: MVSEP's Transkun when it's on MVSEP's piano track, else Earshot's own detector
+    tk = transkun_midi(stem, song_dir) if stem.name == "piano_mvsep.wav" else None
+    if tk is not None:
+        notes, raw_midi = notes_from_transkun(tk), tk
+        print(f"Transkun heard {len(notes)} notes")
     else:
-        notes, _ = transcribe_piano(stem, raw_midi)
-        notes_file.write_text(json.dumps([asdict(n) for n in notes]))
+        notes_file = song_dir / f"{stem.stem}_notes.json"
+        raw_midi = song_dir / f"{stem.stem}_raw.mid"
+        if notes_file.exists():
+            notes = [Note(**n) for n in json.loads(notes_file.read_text())]
+        else:
+            notes, _ = transcribe_piano(stem, raw_midi)
+            notes_file.write_text(json.dumps([asdict(n) for n in notes]))
     pedals = pedals_from_midi(raw_midi)
     notes = drop_faint_notes(keep_real_attacks(notes, stem), stem)
     notes = merge_false_repeats(notes, stem)
