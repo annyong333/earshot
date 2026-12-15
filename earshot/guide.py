@@ -89,23 +89,26 @@ def bars_with_chords(chords: list[Chord], beats: np.ndarray, first: int, per_bar
 
 
 def main_progression(bars: list[Bar], lengths=(4, 8, 2)) -> tuple[int, tuple]:
-    """The chord pattern (a run of bars) the song repeats most, as
-    (length in bars, tuple of bar signatures). Longer patterns win ties, and a
-    4-bar pattern is preferred over its doubled 8-bar version."""
+    """The chord pattern the song keeps coming back to, as (length in bars,
+    tuple of bar signatures). A 4-bar pattern is the natural teaching unit, so
+    the most repeated one wins if it comes back at least 3 times; otherwise 8,
+    then 2 bars. (Scoring by count alone always picked a trivial 2-bar
+    "Gm ... F" in Oh My Mother.)"""
     sigs = [b.signature() for b in bars]
-    best = (0.0, 4, ())
+    fallback = (4, ())
     for length in lengths:
         counts = Counter(tuple(sigs[i:i + length]) for i in range(len(sigs) - length + 1))
-        for pattern, count in counts.items():
-            if count < 2 or all(p == ("-",) for p in pattern):
-                continue
-            # a pattern that is just one bar repeated isn't a progression
-            if len(set(pattern)) == 1 and length > 1:
-                continue
-            score = count * length * (1.15 if length == 4 else 1.0)
-            if score > best[0]:
-                best = (score, length, pattern)
-    return best[1], best[2]
+        good = [(n, pat) for pat, n in counts.items()
+                if n >= 2 and len(set(pat)) > 1 and len({c for bar in pat for c in bar}) > 1
+                and not all(x == ("-",) for x in pat)]
+        if not good:
+            continue
+        n, pat = max(good)
+        if n >= 3:
+            return length, pat
+        if not fallback[1]:
+            fallback = (length, pat)
+    return fallback
 
 
 def _similar(a: list[tuple], b: list[tuple]) -> float:
@@ -354,11 +357,37 @@ def singing_per_bar(vocals_wav: Path, bars: list[Bar]) -> np.ndarray:
     return np.array(out)
 
 
-def analyze(chords: list[Chord], beats: np.ndarray, first: int, per_bar: int,
+def progression_steps(bars: list[Bar], pattern: tuple, beats_per_bar: int) -> list[tuple[Chord, float]]:
+    """The main progression's real chords, with how many beats each lasts,
+    taken from its first appearance in the song."""
+    sigs = [b.signature() for b in bars]
+    L = len(pattern)
+    at = next((i for i in range(len(sigs) - L + 1) if tuple(sigs[i:i + L]) == tuple(pattern)), None)
+    if at is None:
+        return []
+    steps: list[tuple[Chord, float]] = []
+    for b in bars[at:at + L]:
+        marks = [pos for pos, _ in b.chords] + [beats_per_bar]
+        for (pos, c), nxt in zip(b.chords, marks[1:]):
+            length = max(nxt - pos, 0.5)
+            if steps and steps[-1][0].same(c):
+                steps[-1] = (steps[-1][0], steps[-1][1] + length)
+            else:
+                steps.append((c, length))
+    # round to half beats so the practice version is steady
+    return [(c, max(0.5, round(n * 2) / 2)) for c, n in steps]
+
+
+def analyze(chords: list[Chord], placed: list, beats: np.ndarray, first: int, per_bar: int,
             tonic: int, mode: str, vocals_wav: Path, music_wav: Path) -> dict:
-    """`music_wav`: the song without vocals (for the song map)."""
+    """`placed`: the lesson's written notes; `music_wav`: the song without vocals."""
+    from earshot.notation import split_hands
+
     bars = bars_with_chords(chords, beats, first, per_bar)
     length, pattern = main_progression(bars)
+    steps = progression_steps(bars, pattern, per_bar)
+    right, left = split_hands(placed)
+    lh = left_hand_pattern(left, chords, beats, first, per_bar)
     singing = singing_per_bar(vocals_wav, bars)
     sections = song_map_by_phrases(bars, bar_features(music_wav, bars), singing)
     # chord vocabulary: how long each chord sounds in total
@@ -375,6 +404,10 @@ def analyze(chords: list[Chord], beats: np.ndarray, first: int, per_bar: int,
         "chords_used": [{"name": n, "numeral": roman(by_label[n], tonic), "seconds": round(t, 1)}
                         for n, t in use.most_common()],
         "sections": [{k: v for k, v in s.items() if k != "letter"} | {"pattern": s["letter"]} for s in sections],
+        "left_hand": lh,
+        "flourishes": flourishes(chords, right, beats, first, per_bar, tonic),
+        "practice_progression": [{"chord": chord_label(c), "numeral": roman(c, tonic), "beats": n} for c, n in steps],
+        "voicings": voicings([c for c, _ in steps]),
         "bars": [{"bar": b.number, "start": round(b.start, 2),
                   "chords": [[pos, chord_label(c), roman(c, tonic)] for pos, c in b.chords]} for b in bars],
     }
@@ -384,3 +417,524 @@ def _chord_from_simple(name: str) -> Chord:
     minor = name.endswith("m")
     root = NOTE_NAMES.index(name[:-1] if minor else name) if name != "-" else 0
     return Chord(0, 0, root, "m" if minor else "")
+
+
+# ---------- how the hands play ----------
+
+from earshot.chords import QUALITIES  # noqa: E402
+
+DEGREE = {0: "root", 1: "b2", 2: "2nd", 3: "3rd", 4: "3rd", 5: "4th", 6: "b5",
+          7: "5th", 8: "#5", 9: "6th", 10: "7th", 11: "7th"}
+
+
+def _chord_at(chords: list[Chord], t: float) -> Chord | None:
+    for c in chords:
+        if c.start <= t + 0.05 < c.end:
+            return c
+    return None
+
+
+def left_hand_pattern(left: list, chords: list[Chord], beats: np.ndarray, first: int,
+                      per_bar: int) -> dict | None:
+    """What the left hand usually does in a bar: the rhythm (which sixteenths
+    it plays on) and which chord notes (root, 5th, ...), from the lesson's
+    own left-hand notes. Returns the most common shape and how often it's used."""
+    by_bar: dict[int, list] = {}
+    for p in left:
+        by_bar.setdefault(int(p.start // per_bar), []).append(p)
+    shapes = Counter()
+    examples: dict[tuple, tuple] = {}
+    for b, notes in by_bar.items():
+        notes.sort(key=lambda p: (p.start, p.pitch))
+        onsets = sorted({round((p.start - b * per_bar) * 4) for p in notes})
+        if len(onsets) < 2:
+            continue
+        seq = []
+        for p in notes:
+            c = _chord_at(chords, beats_to_time(p.start + first, beats))
+            if c is not None:
+                seq.append((round((p.start - b * per_bar) * 4), DEGREE[(p.pitch - c.root) % 12]))
+        # one degree per onset (the lowest note there)
+        first_at: dict[int, str] = {}
+        for pos, deg in seq:
+            first_at.setdefault(pos, deg)
+        shape = tuple(first_at.items())
+        shapes[shape] += 1
+        examples.setdefault(shape, (b + 1, notes))
+    if not shapes:
+        return None
+    shape, count = shapes.most_common(1)[0]
+    rhythm = Counter(tuple(pos for pos, _ in s) for s in shapes.elements())
+    common_rhythm, rcount = rhythm.most_common(1)[0]
+    onsets_per_beat = len(common_rhythm) / per_bar
+    style = ("flowing sixteenth-note broken chords" if onsets_per_beat >= 3 else
+             "broken chords (arpeggios)" if onsets_per_beat >= 1.5 else
+             "a note or chord on each beat" if onsets_per_beat >= 0.9 else "long held notes or chords")
+    bar, notes = examples[shape]
+    per_bar_onsets = [len({round((p.start - b * per_bar) * 4) for p in ns}) for b, ns in by_bar.items()]
+    typical = float(np.median(per_bar_onsets))
+    style = ("flowing sixteenth-note broken chords" if typical >= 3 * per_bar else
+             "broken chords (arpeggios)" if typical >= 1.5 * per_bar else
+             "a note or chord on most beats" if typical >= 0.9 * per_bar else "long held notes or chords")
+    degree_use = Counter(d for s_ in shapes.elements() for _, d in s_)
+    tot = sum(degree_use.values()) or 1
+    return {"style": style, "notes_per_bar_typical": typical,
+            "favourite_chord_notes": {d: round(n / tot, 2) for d, n in degree_use.most_common(4)},
+            "example": {"bar": bar, "slots_16th": [pos for pos, _ in shape], "degrees": [d for _, d in shape]},
+            "how_consistent": round(rcount / max(len(by_bar), 1), 2),
+            "slots_16th": [pos for pos, _ in shape], "degrees": [d for _, d in shape]}
+
+
+def flourishes(chords: list[Chord], right: list, beats: np.ndarray, first: int,
+               per_bar: int, tonic: int) -> list[dict]:
+    """Recurring touches worth pointing out: suspended chords that resolve,
+    quick runs in the right hand, and colour chords (7ths, chords over another
+    bass note)."""
+    out = []
+    bar_of = lambda t: int((_beat_of(t, beats) - first) // per_bar) + 1
+    # 1. sus chords resolving to the plain chord on the same root
+    sus = Counter(); sus_bar = {}
+    for a, b in zip(chords, chords[1:]):
+        if a.quality in ("sus2", "sus4") and b.root == a.root and b.quality in ("", "m"):
+            k = f"{chord_label(a)} -> {chord_label(b)}"
+            sus[k] += 1; sus_bar.setdefault(k, bar_of(a.start))
+    if sus:
+        out.append({"kind": "suspension", "what": "a suspended chord (sus2/sus4) that settles onto the plain chord",
+                    "examples": [{"move": k, "times": n, "first_bar": sus_bar[k]} for k, n in sus.most_common(4)]})
+    # 2. right-hand runs: 4+ single notes in a row, close together, stepwise one way
+    rh = sorted(right, key=lambda p: (p.start, p.pitch))
+    singles = [p for i, p in enumerate(rh) if not any(q is not p and abs(q.start - p.start) < 1e-6 for q in rh[max(i - 4, 0):i + 5])]
+    runs, cur = [], [singles[0]] if singles else []
+    for p in singles[1:]:
+        prev = cur[-1]
+        step = p.pitch - prev.pitch
+        same_dir = len(cur) < 2 or np.sign(step) == np.sign(cur[-1].pitch - cur[-2].pitch)
+        if 0 < p.start - prev.start <= 0.5 and 1 <= abs(step) <= 4 and same_dir:
+            cur.append(p)
+        else:
+            if len(cur) >= 4:
+                runs.append(cur)
+            cur = [p]
+    if len(cur) >= 4:
+        runs.append(cur)
+    if runs:
+        down = sum(r[-1].pitch < r[0].pitch for r in runs)
+        ex = max(runs, key=len)
+        out.append({"kind": "run", "what": "quick stepwise runs in the right hand",
+                    "times": len(runs), "going_down": down, "going_up": len(runs) - down,
+                    "example": {"bar": int(ex[0].start // per_bar) + 1,
+                                "notes": [NOTE_NAMES[p.pitch % 12] + str(p.pitch // 12 - 1) for p in ex]}})
+    # 3. colour chords
+    total = sum(c.end - c.start for c in chords) or 1
+    colour = Counter()
+    for c in chords:
+        if c.quality in ("7", "maj7", "m7") or (c.bass is not None and c.bass != c.root):
+            colour[chord_label(c)] += c.end - c.start
+    if colour:
+        out.append({"kind": "colour", "what": "colour chords: 7ths and chords over a different bass note",
+                    "share_of_song": round(sum(colour.values()) / total, 2),
+                    "most_used": [{"chord": k, "numeral": roman(next(c for c in chords if chord_label(c) == k), tonic),
+                                   "seconds": round(v, 1)} for k, v in colour.most_common(5)]})
+    return out
+
+
+def _beat_of(t: float, beats: np.ndarray) -> float:
+    i = int(np.clip(np.searchsorted(beats, t) - 1, 0, len(beats) - 2))
+    return i + (t - beats[i]) / (beats[i + 1] - beats[i])
+
+
+# ---------- ways to play each chord ----------
+
+def chord_tones(c: Chord) -> list[int]:
+    return [(c.root + i) % 12 for i in QUALITIES[c.quality]]
+
+
+def voicings(seq: list[Chord]) -> list[dict]:
+    """For each chord in order: a simple way (left hand the root, right hand
+    the chord in root position around middle C) and a fancier way (left hand
+    root and fifth an octave apart-ish, right hand the inversion closest to
+    the previous chord, so the hand barely moves, keeping 7ths and sus notes)."""
+    out, prev = [], None
+    for c in seq:
+        root_lh = 36 + (c.root - 36) % 12            # C2..B2
+        if root_lh < 40:
+            root_lh += 12                             # keep it E2..D#3
+        triad = [(c.root + i) for i in QUALITIES[c.quality]][:4]
+        base = 60 + (c.root - 60) % 12               # root in C4..B4
+        simple_rh = [base + (t - c.root) for t in triad]
+        # fancier: every inversion (and octave) of the chord tones, pick the nearest
+        tones = chord_tones(c)
+        best = None
+        for low in range(55, 68):
+            shape = []
+            p = low
+            for _ in tones:
+                while (p % 12) not in tones or p in shape:
+                    p += 1
+                shape.append(p); p += 1
+            if not set(x % 12 for x in shape) >= set(tones):
+                continue
+            ref = prev or simple_rh
+            cost = sum(min(abs(x - y) for y in ref) for x in shape) + (0 if prev else abs(np.mean(shape) - 64))
+            if best is None or cost < best[0]:
+                best = (cost, shape)
+        fancy_rh = best[1] if best else simple_rh
+        fancy_lh = [root_lh, root_lh + 7] if (root_lh + 7) % 12 in tones or c.quality in ("sus2", "sus4", "") else [root_lh]
+        out.append({"chord": chord_label(c), "simple": {"left": [root_lh], "right": simple_rh},
+                    "fancier": {"left": fancy_lh, "right": fancy_rh}})
+        prev = fancy_rh
+    return out
+
+
+def progression_midi(steps: list[tuple[Chord, float]], voiced: list[dict], level: str, bpm: float,
+                     lh: dict | None, out: Path, per_bar: int) -> Path:
+    """A practice recording of the main progression: `steps` are (chord, beats).
+    Simple: block chords, both hands together. Fancier: the right hand holds
+    the smooth voicing while the left hand plays the song's own left-hand
+    rhythm (root / 5th / octave)."""
+    import pretty_midi
+
+    beat = 60 / bpm
+    pm = pretty_midi.PrettyMIDI()
+    inst = pretty_midi.Instrument(program=0)
+    t = 0.0
+    for (c, n_beats), v in zip(steps, voiced):
+        dur = n_beats * beat
+        hands = v[level]
+        for p in hands["right"]:
+            inst.notes.append(pretty_midi.Note(64, p, t, t + dur * 0.98))
+        if level == "simple" or not lh:
+            for p in hands["left"]:
+                inst.notes.append(pretty_midi.Note(70, p, t, t + dur * 0.98))
+        else:
+            root = hands["left"][0]
+            offset = {"root": 0, "5th": 7, "3rd": 4 if c.quality not in MINORISH else 3, "7th": 10,
+                      "2nd": 2, "4th": 5, "6th": 9}
+            slots, degs = lh["slots_16th"], lh["degrees"]
+            bar_beats = per_bar
+            for rep in range(int(np.ceil(n_beats / bar_beats))):
+                for i, (s, d) in enumerate(zip(slots, degs)):
+                    st = t + (rep * bar_beats + s / 4) * beat
+                    nxt = slots[i + 1] / 4 if i + 1 < len(slots) else bar_beats
+                    en = min(t + (rep * bar_beats + nxt) * beat, t + dur)
+                    if st >= t + dur - 1e-6:
+                        break
+                    pitch = root + offset.get(d, 0) + (12 if i and d == "root" else 0)
+                    inst.notes.append(pretty_midi.Note(66, pitch, st, max(en, st + 0.05)))
+        t += dur
+    pm.instruments.append(inst)
+    pm.write(str(out))
+    return out
+
+
+# ---------- the written explanation ----------
+
+GUIDE_PROMPT = """You are writing a piano tutorial for one song, like a friendly YouTube piano teacher
+talking a student through it. Use ONLY the analysis below (from an automatic transcription of
+the recording); never invent chords, sections or facts that aren't in it. If something in the
+analysis looks uncertain (e.g. a left-hand pattern that only covers a small share of bars),
+say so gently ("roughly", "often") rather than overstating it.
+
+Write for two levels: "simple" (beginner: block chords, the basic shape) and "fancier" (a step up:
+smoother voicings, the song's own left-hand feel, the colour chords). Use plain English, short
+sentences, chord names with flats/sharps as given, and Roman numerals only as a helpful aside.
+
+Return ONLY a JSON object, no other text, with exactly these keys:
+{{
+ "overview": "2-4 sentences: key and mode, tempo and feel, what the song is built from",
+ "progression": "2-4 sentences about the main progression: what it is, why it works, how it feels",
+ "sections": {{"<section name as given, e.g. Verse>": "1-2 sentences on what happens there and how it differs", ...}},
+ "left_hand": {{"simple": "1-2 sentences", "fancier": "1-3 sentences"}},
+ "flourishes": ["one sentence per flourish worth practising, most important first (max 4)"],
+ "practice": {{"simple": ["3-5 short steps"], "fancier": ["3-5 short steps"]}}
+}}
+
+Song: {title}
+Analysis (JSON):
+{analysis}
+"""
+
+
+def _claude_exe() -> str | None:
+    import shutil
+
+    found = shutil.which("claude") or shutil.which("claude.exe")
+    if found:
+        return found
+    local = Path.home() / ".local" / "bin" / "claude.exe"
+    return str(local) if local.exists() else None
+
+
+def write_explanation(analysis: dict, title: str, timeout: int = 300) -> dict | None:
+    """Ask Claude (the Claude Code command line on this PC, signed in to the
+    user's account; no API key) to write the tutorial text. None if it isn't
+    available or the answer isn't usable; the page then uses plain text."""
+    import json
+    import re
+    import subprocess
+
+    exe = _claude_exe()
+    if not exe:
+        print("Claude Code not found; the guide uses plain text")
+        return None
+    brief = {k: analysis[k] for k in ("key", "beats_per_bar", "tempo_bpm", "main_progression",
+                                      "chords_used", "left_hand", "flourishes", "practice_progression")}
+    brief["chords_used"] = brief["chords_used"][:12]
+    brief["sections"] = [{"name": s["name"], "pattern": s["pattern"], "bars": s["bars"],
+                          "start_seconds": round(s["start"]), "first_4_bars": s["progression"]}
+                         for s in analysis["sections"]]
+    prompt = GUIDE_PROMPT.format(title=title, analysis=json.dumps(brief))
+    try:
+        run = subprocess.run([exe, "-p", "--output-format", "text"], input=prompt, capture_output=True,
+                             text=True, encoding="utf-8", timeout=timeout,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        text = run.stdout.strip()
+        m = re.search(r"\{.*\}", text, re.S)
+        data = json.loads(m.group(0)) if m else None
+        if not isinstance(data, dict) or "overview" not in data:
+            raise ValueError("unexpected answer")
+        print("Claude wrote the guide's explanation")
+        return data
+    except Exception as e:
+        print(f"Claude couldn't write the explanation ({e}); the guide uses plain text")
+        return None
+
+
+def plain_explanation(a: dict) -> dict:
+    """Fallback text made straight from the analysis."""
+    key = f"{a['key']['tonic']} {a['key']['mode']}"
+    prog = " - ".join(s["chord"] for s in a["practice_progression"]) or "the chords below"
+    lh = a.get("left_hand") or {}
+    return {
+        "overview": f"This song is in {key}, at about {a['tempo_bpm']} beats per minute in {a['beats_per_bar']}/4.",
+        "progression": f"The progression it keeps coming back to is {prog}.",
+        "sections": {},
+        "left_hand": {"simple": "Play the root of each chord with your left hand, held for the whole chord.",
+                      "fancier": f"The left hand mostly plays {lh.get('style', 'the chord roots')}, favouring the "
+                                 f"{', '.join(list(lh.get('favourite_chord_notes', {}))[:2]) or 'root'} of each chord."},
+        "flourishes": [f["what"].capitalize() + "." for f in a.get("flourishes", [])],
+        "practice": {"simple": ["Learn each chord shape on its own.", "Play the progression slowly with block chords.",
+                                "Play along with the song."],
+                     "fancier": ["Use the smoother voicings so your right hand barely moves.",
+                                 "Add the left-hand pattern.", "Add the flourishes once the rest is steady."]},
+    }
+
+
+# ---------- the page ----------
+
+def build_guide(analysis: dict, out_dir: Path, title: str, song_audio: str,
+                explanation: dict | None = None) -> Path:
+    """Write guide.html plus its practice recordings (guide_simple.mp3 and
+    guide_fancier.mp3) into out_dir. `song_audio` is the file name of the full
+    song next to it (for jumping to a section)."""
+    import html as html_lib
+    import json
+
+    from earshot.audio import midi_to_wav_array, to_mp3
+
+    a = analysis
+    steps = [(_chord_from_label(s["chord"]), s["beats"]) for s in a["practice_progression"]]
+    if steps:
+        bpm = a["tempo_bpm"] * 0.85      # a bit slower, for practice
+        for level in ("simple", "fancier"):
+            mid = progression_midi(steps * 2, a["voicings"] * 2, level, bpm, a.get("left_hand"),
+                                   out_dir / f"guide_{level}.mid", a["beats_per_bar"])
+            to_mp3(midi_to_wav_array(mid), out_dir / f"guide_{level}.mp3")
+    text = explanation or plain_explanation(a)
+    data = {"title": title, "analysis": a, "text": text, "song": song_audio}
+    page = GUIDE_PAGE.replace("__TITLE__", html_lib.escape(title)).replace(
+        "__DATA__", json.dumps(data, separators=(",", ":")).replace("</", "<\\/"))
+    out = out_dir / "guide.html"
+    out.write_text(page, encoding="utf-8")
+    return out
+
+
+def _chord_from_label(label: str) -> Chord:
+    """Back from a display name ("Bb/D", "Ebmaj7") to a Chord."""
+    name, _, bass = label.partition("/")
+    root_name = name[:2] if len(name) > 1 and name[1] in "b#" else name[:1]
+    quality = name[len(root_name):]
+    root = NOTE_NAMES.index(root_name)
+    return Chord(0, 0, root, quality, NOTE_NAMES.index(bass) if bass else None)
+
+
+GUIDE_PAGE = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__ - song guide</title>
+<style>
+  :root { --bg: #f6f6f7; --card: #fff; --text: #18181b; --muted: #5b5b66; --line: #e4e4e7;
+          --rh: #f97316; --lh: #2563eb; --accent: #0f172a; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 system-ui, -apple-system, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 20px 16px 140px; }
+  h1 { font-size: 26px; margin: 4px 0 8px; line-height: 1.2; }
+  h2 { font-size: 19px; margin: 0 0 8px; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+  .chip { background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 3px 12px; font-size: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin: 0 0 14px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .level { position: sticky; top: 0; z-index: 5; display: flex; gap: 6px; padding: 8px 0; background: var(--bg); }
+  .level button { flex: 1; font: inherit; padding: 8px; border-radius: 10px; border: 1px solid var(--line);
+                  background: var(--card); cursor: pointer; }
+  .level button[aria-pressed=true] { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .prog { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; margin: 10px 0; }
+  .ch { border: 1px solid var(--line); border-radius: 12px; padding: 10px; text-align: center; }
+  .ch b { font-size: 20px; display: block; }
+  .ch svg { width: 100%; height: auto; margin-top: 6px; }
+  .legend { font-size: 13px; color: var(--muted); }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 4px 0 10px; vertical-align: -1px; }
+  audio { width: 100%; margin-top: 8px; }
+  .map { display: flex; height: 44px; border-radius: 10px; overflow: hidden; margin: 10px 0 6px; cursor: pointer; }
+  .map div { display: flex; align-items: center; justify-content: center; font-size: 11px; color: #fff;
+             overflow: hidden; white-space: nowrap; border-right: 1px solid rgba(255,255,255,.6); }
+  .sec { display: grid; grid-template-columns: 12px 1fr; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); cursor: pointer; }
+  .sec:hover { background: #fafafa; }
+  .sec .dot { width: 12px; height: 12px; border-radius: 3px; margin-top: 6px; }
+  .times { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .t { font: inherit; font-size: 13px; border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 2px 10px; cursor: pointer; }
+  .sec .bars { font-family: ui-monospace, Consolas, monospace; font-size: 13px; color: var(--muted); }
+  ol, ul { margin: 6px 0 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  .allch { display: flex; gap: 6px; flex-wrap: wrap; }
+  .allch span { border: 1px solid var(--line); border-radius: 8px; padding: 2px 8px; font-size: 14px; }
+  .allch small { color: var(--muted); }
+  #player { position: fixed; left: 0; right: 0; bottom: 0; background: var(--card); border-top: 1px solid var(--line);
+            padding: 8px 16px; box-shadow: 0 -2px 8px rgba(0,0,0,.06); }
+  #player .row { max-width: 760px; margin: 0 auto; }
+  #now { font-size: 13px; color: var(--muted); }
+</style></head>
+<body>
+<main>
+  <h1 id="title"></h1>
+  <div class="chips" id="facts"></div>
+  <div class="level" role="group" aria-label="Level">
+    <button data-level="simple" aria-pressed="true">Simple</button>
+    <button data-level="fancier" aria-pressed="false">Fancier</button>
+  </div>
+
+  <section class="card"><h2>The big picture</h2><p id="overview"></p></section>
+
+  <section class="card">
+    <h2>The main progression</h2>
+    <p id="progression"></p>
+    <div class="legend">Left hand<i style="background:var(--lh)"></i> Right hand<i style="background:var(--rh)"></i></div>
+    <div class="prog" id="prog"></div>
+    <div class="muted" id="progHint"></div>
+    <audio id="progAudio" controls preload="none"></audio>
+  </section>
+
+  <section class="card">
+    <h2>Song map</h2>
+    <p class="muted">Tap a section to hear it in the song.</p>
+    <div class="map" id="map"></div>
+    <div id="sections"></div>
+  </section>
+
+  <section class="card"><h2>Left hand</h2><p id="lh"></p></section>
+  <section class="card" id="flourishCard"><h2>Flourishes</h2><ul id="flourishes"></ul></section>
+  <section class="card"><h2>How to practise</h2><ol id="practice"></ol></section>
+  <section class="card"><h2>Every chord in the song</h2><p class="muted">Most-used first.</p><div class="allch" id="allch"></div></section>
+  <p class="muted">Made automatically from the recording, so treat it as a starting point: trust your ears where they disagree.</p>
+</main>
+<div id="player"><div class="row"><div id="now">The song</div><audio id="song" controls preload="none"></audio></div></div>
+<script>
+const D = __DATA__;
+const A = D.analysis, T = D.text;
+const $ = id => document.getElementById(id);
+const COLORS = ["#2563eb", "#f97316", "#16a34a", "#9333ea", "#dc2626", "#0891b2", "#ca8a04", "#db2777", "#4b5563"];
+const colorOf = p => COLORS[(p.charCodeAt(0) - 65) % COLORS.length];
+const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+let level = "simple";
+try { level = localStorage.getItem("earshot-guide-level") || "simple"; } catch (e) {}
+
+$("title").textContent = D.title;
+for (const f of [`Key: ${A.key.tonic} ${A.key.mode}`, `${A.beats_per_bar}/4`, `About ${A.tempo_bpm} BPM`]) {
+  const s = document.createElement("span"); s.className = "chip"; s.textContent = f; $("facts").append(s);
+}
+$("overview").textContent = T.overview || "";
+$("progression").textContent = T.progression || "";
+
+const ALL = A.voicings.flatMap(v => [...v.simple.left, ...v.simple.right, ...v.fancier.left, ...v.fancier.right]);
+const LO = Math.floor(Math.min(...ALL, 48) / 12) * 12, HI = Math.ceil((Math.max(...ALL, 72) + 1) / 12) * 12 - 1;
+function keyboard(left, right) {
+  const lo = LO, hi = HI, BLACK = new Set([1, 3, 6, 8, 10]);
+  const whites = []; for (let p = lo; p <= hi; p++) if (!BLACK.has(p % 12)) whites.push(p);
+  const W = 7, H = 40, w = whites.length * W;
+  let s = `<svg viewBox="0 0 ${w} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+  const mark = p => left.includes(p) ? "var(--lh)" : right.includes(p) ? "var(--rh)" : null;
+  whites.forEach((p, i) => s += `<rect x="${i * W}" y="0" width="${W}" height="${H}" fill="${mark(p) || "#fff"}" stroke="#a1a1aa" stroke-width=".5"/>`);
+  for (let p = lo; p <= hi; p++) if (BLACK.has(p % 12)) {
+    const i = whites.indexOf(p - 1);
+    s += `<rect x="${(i + 1) * W - 2.2}" y="0" width="4.4" height="${H * .6}" fill="${mark(p) || "#27272a"}" stroke="#18181b" stroke-width=".4"/>`;
+  }
+  return s + "</svg>";
+}
+
+function render() {
+  document.querySelectorAll(".level button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.level === level)));
+  $("prog").innerHTML = "";
+  A.practice_progression.forEach((st, i) => {
+    const v = A.voicings[i][level];
+    const d = document.createElement("div"); d.className = "ch";
+    d.innerHTML = `<b></b><span class="muted"></span>${keyboard(v.left, v.right)}`;
+    d.querySelector("b").textContent = st.chord;
+    d.querySelector("span").textContent = `${st.numeral} · ${st.beats} beats`;
+    $("prog").append(d);
+  });
+  $("progHint").textContent = level === "simple"
+    ? "Simple: left hand plays the root, right hand the plain chord. Practice recording below (a little slower than the song)."
+    : "Fancier: the right hand moves to the closest shape of each chord so it barely moves; the left hand plays the song's own pattern.";
+  const src = `guide_${level}.mp3`;
+  if (!$("progAudio").src.endsWith(src)) $("progAudio").src = src;
+  const lh = T.left_hand || {};
+  $("lh").textContent = lh[level] || "";
+  $("practice").innerHTML = "";
+  for (const step of (T.practice || {})[level] || []) { const li = document.createElement("li"); li.textContent = step; $("practice").append(li); }
+}
+
+// song map
+const song = $("song"); song.src = D.song;
+const total = A.sections.length ? A.sections[A.sections.length - 1].end - A.sections[0].start : 1;
+function playFrom(sec) { song.currentTime = sec.start; song.play(); $("now").textContent = `Playing: ${sec.name} (bars ${sec.bars[0]}–${sec.bars[1]})`; }
+for (const sec of A.sections) {
+  const b = document.createElement("div");
+  b.style.flex = String(sec.end - sec.start); b.style.background = colorOf(sec.pattern);
+  b.textContent = sec.name; b.title = `${sec.name} · ${fmt(sec.start)}`;
+  b.onclick = () => playFrom(sec); $("map").append(b);
+}
+// one row per name (a part can come back many times): its chords, the explanation, and every place it's heard
+const byName = new Map();
+for (const sec of A.sections) { if (!byName.has(sec.name)) byName.set(sec.name, []); byName.get(sec.name).push(sec); }
+for (const [name, secs] of byName) {
+  const row = document.createElement("div"); row.className = "sec";
+  row.innerHTML = `<span class="dot"></span><div><b></b> <span class="muted"></span><div class="bars"></div><div class="txt"></div><div class="times"></div></div>`;
+  row.querySelector(".dot").style.background = colorOf(secs[0].pattern);
+  row.querySelector("b").textContent = name;
+  row.querySelector(".muted").textContent = secs.length > 1 ? `heard ${secs.length} times` : `bars ${secs[0].bars[0]}–${secs[0].bars[1]}`;
+  row.querySelector(".bars").textContent = secs[0].progression.map(b => b.join(" ")).join("  |  ");
+  row.querySelector(".txt").textContent = (T.sections || {})[name] || "";
+  for (const sec of secs) {
+    const t = document.createElement("button"); t.className = "t"; t.textContent = `▶ ${fmt(sec.start)}`;
+    t.onclick = e => { e.stopPropagation(); playFrom(sec); }; row.querySelector(".times").append(t);
+  }
+  row.onclick = () => playFrom(secs[0]); $("sections").append(row);
+}
+
+// flourishes and the chord list
+const fl = T.flourishes || [];
+if (!fl.length) $("flourishCard").hidden = true;
+for (const f of fl) { const li = document.createElement("li"); li.textContent = f; $("flourishes").append(li); }
+for (const c of A.chords_used.slice(0, 16)) {
+  const s = document.createElement("span"); s.innerHTML = "<b></b> <small></small>";
+  s.querySelector("b").textContent = c.name; s.querySelector("small").textContent = c.numeral; $("allch").append(s);
+}
+
+document.querySelectorAll(".level button").forEach(b => b.onclick = () => {
+  level = b.dataset.level; try { localStorage.setItem("earshot-guide-level", level); } catch (e) {} render();
+});
+render();
+</script>
+</body></html>
+"""
