@@ -20,6 +20,7 @@ from earshot.notation import beats_to_time, build_score, write_performance_midi
 from earshot.piano import Note, pedals_from_midi, transcribe_piano
 from earshot.render import render_html
 from earshot.separate import separate
+from earshot.mvsep import piano_track as mvsep_piano_track
 
 WORK = Path("work")
 
@@ -162,8 +163,12 @@ def piano_score(source: str, title: str | None = None) -> Path:
     title = title or wav.stem
 
     if not (song_dir / "piano.wav").exists():
-        separate(wav, song_dir)
-    stem, note = _stem_for(song_dir, "piano")
+        separate(wav, song_dir)   # still needed: bass (chords), and the fallback
+    # MVSEP's piano model is far cleaner than Demucs's (see earshot/mvsep.py);
+    # Demucs's piano track (plus "other" when it's thin) is the fallback.
+    stem, note = mvsep_piano_track(wav, song_dir), None
+    if stem is None or _sounding_share(stem) < 0.3:
+        stem, note = _stem_for(song_dir, "piano")
 
     notes_file = song_dir / f"{stem.stem}_notes.json"
     raw_midi = song_dir / f"{stem.stem}_raw.mid"
