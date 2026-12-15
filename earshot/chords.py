@@ -99,7 +99,10 @@ def bass_stem_chroma(bass_wav: Path, edges: np.ndarray) -> np.ndarray:
     hop = 512
     cqt = np.abs(librosa.cqt(y, sr=sr, fmin=librosa.note_to_hz("E1"), n_bins=36,
                              bins_per_octave=12, hop_length=hop))
-    frames = librosa.time_to_frames(edges, sr=sr, hop_length=hop)
+    # a beat can sit a hair before 0 s (exile's first beat was at -0.004 s,
+    # after lining the beats up with the piano) or past the end of the track:
+    # an empty slice there made NaNs that turned the whole song into one chord
+    frames = np.clip(librosa.time_to_frames(edges, sr=sr, hop_length=hop), 0, cqt.shape[1] - 1)
     rms = librosa.feature.rms(y=y, hop_length=hop)[0]
     out = np.zeros((len(edges) - 1, 12))
     level = np.zeros(len(edges) - 1)
@@ -113,7 +116,7 @@ def bass_stem_chroma(bass_wav: Path, edges: np.ndarray) -> np.ndarray:
     # often has none), rising to 1 once it plays near its usual loudness.
     db = 20 * np.log10(level / (np.percentile(level, 90) + 1e-12) + 1e-12)
     presence = np.clip((db + 30) / 15, 0, 1)
-    return out * presence[:, None]
+    return np.nan_to_num(out * presence[:, None])
 
 
 def detect_chords(notes: list[Note], beats: np.ndarray, bass_wav: Path | None = None,
