@@ -99,7 +99,7 @@ def main_progression(bars: list[Bar], lengths=(4, 8, 2)) -> tuple[int, tuple]:
     for length in lengths:
         counts = Counter(tuple(sigs[i:i + length]) for i in range(len(sigs) - length + 1))
         good = [(n, pat) for pat, n in counts.items()
-                if n >= 2 and len(set(pat)) > 1 and len({c for bar in pat for c in bar}) > 1
+                if n >= 2 and (len(set(pat)) > 1 or length == 1) and len({c for bar in pat for c in bar}) > 1
                 and not all(x == ("-",) for x in pat)]
         if not good:
             continue
@@ -265,11 +265,14 @@ def song_map_by_sound(bars: list[Bar], feats: np.ndarray, singing: np.ndarray,
 
 
 def song_map_by_phrases(bars: list[Bar], feats: np.ndarray, singing: np.ndarray,
-                        phrase: int = 8, same: float = 0.8) -> list[dict]:
+                        phrase: int = 8, same: float = 0.8, music_wav: Path | None = None,
+                        phrases_out: list | None = None) -> list[dict]:
     """Sections as 8-bar phrases (the usual building block of a song), lined
     up with where the singing starts; matching phrases share a letter, and
     neighbouring phrases with the same letter join into one section."""
     n = len(bars)
+    if phrases_out is None:
+        phrases_out = []
     if n == 0:
         return []
     S = feats @ feats.T / 2
@@ -288,12 +291,24 @@ def song_map_by_phrases(bars: list[Bar], feats: np.ndarray, singing: np.ndarray,
     for a, z in pieces:
         for j, (ra, rz) in enumerate(reps):
             k = min(z - a, rz - ra)
-            if k >= 4 and np.mean([S[a + i, ra + i] for i in range(k)]) >= same:
+            if k >= max(2, phrase // 2) and np.mean([S[a + i, ra + i] for i in range(k)]) >= same:
                 letters.append(chr(65 + j)); break
         else:
             reps.append((a, z)); letters.append(chr(65 + len(reps) - 1))
-    sections: list[dict] = []
     sigs = [b.signature() for b in bars]
+    loud = _loudness_per_bar(music_wav, bars) if music_wav else np.zeros(n)
+    phrases_out.clear()
+    for i, ((a, z), letter) in enumerate(zip(pieces, letters)):
+        sims = [(j, float(np.mean([S[a + k, pa + k] for k in range(min(z - a, pz - pa))])))
+                for j, (pa, pz) in enumerate(pieces[:i]) if min(z - a, pz - pa) > 0]
+        phrases_out.append({"phrase": i, "bars": [a + 1, z], "start": round(bars[a].start, 1),
+                            "end": round(bars[z - 1].end, 1),
+                            "sung": round(float(singing[a:z].mean()), 2),
+                            "loudness_db": round(float(loud[a:z].mean()), 1),
+                            "chords": [list(sigs[k]) for k in range(a, z)],
+                            "most_like_earlier": [{"phrase": j, "similarity": round(v, 2)}
+                                                  for j, v in sorted(sims, key=lambda x: -x[1])[:3]]})
+    sections: list[dict] = []
     for (a, z), letter in zip(pieces, letters):
         sung = float(singing[a:z].mean())
         prev = sections[-1] if sections else None
@@ -303,9 +318,49 @@ def song_map_by_phrases(bars: list[Bar], feats: np.ndarray, singing: np.ndarray,
             continue
         sections.append({"letter": letter, "bars": [a + 1, z], "sung": sung,
                          "start": bars[a].start, "end": bars[z - 1].end,
-                         "progression": [list(sigs[i]) for i in range(a, min(a + 4, z))]})
+                         "progression": [list(sigs[i]) for i in range(a, min(a + max(4, phrase // 2), z))]})
     _name_sections(sections, bars)
     return sections
+
+
+def _loudness_per_bar(wav: Path, bars: list[Bar]) -> np.ndarray:
+    import soundfile as sf
+
+    y, sr = sf.read(str(wav), dtype="float32", always_2d=True)
+    y = y.mean(axis=1)
+    out = []
+    for b in bars:
+        seg = y[int(b.start * sr):int(b.end * sr)]
+        out.append(20 * np.log10(np.sqrt(np.mean(seg ** 2)) + 1e-9) if len(seg) else -99.0)
+    return np.array(out)
+
+
+def sections_from_names(phrases: list[dict], groups: list[dict]) -> list[dict] | None:
+    """Sections from Claude's grouping of the phrases ([{"name", "phrases": [i, ...]}]).
+    None if the grouping doesn't cover every phrase exactly once."""
+    name_of: dict[int, str] = {}
+    for g in groups:
+        for i in g.get("phrases", []):
+            if not isinstance(i, int) or i in name_of:
+                return None
+            name_of[i] = str(g.get("name", "Part"))
+    if sorted(name_of) != list(range(len(phrases))):
+        return None
+    letters: dict[str, str] = {}
+    out: list[dict] = []
+    for p in phrases:
+        name = name_of[p["phrase"]]
+        letters.setdefault(name, chr(65 + len(letters)))
+        if out and out[-1]["name"] == name:
+            out[-1]["bars"][1] = p["bars"][1]
+            out[-1]["end_phrase"] = p["phrase"]
+            out[-1]["end"] = p["end"]
+            continue
+        if out:
+            out[-1]["end"] = p["start"]
+        out.append({"name": name, "pattern": letters[name], "bars": list(p["bars"]), "start": p["start"], "end": p["end"],
+                    "sung": p["sung"], "progression": p["chords"][:4], "end_phrase": p["phrase"]})
+    return out
 
 
 def _name_sections(sections: list[dict], bars: list[Bar]) -> None:
@@ -384,12 +439,18 @@ def analyze(chords: list[Chord], placed: list, beats: np.ndarray, first: int, pe
     from earshot.notation import split_hands
 
     bars = bars_with_chords(chords, beats, first, per_bar)
-    length, pattern = main_progression(bars)
+    # phrases are about 32 beats (8 bars of 4/4, 4 bars of 6/4) and a
+    # progression about 16 (4 bars of 4/4, 2 or 3 of 6/4)
+    phrase = max(2, round(32 / per_bar))
+    unit = max(1, round(16 / per_bar))
+    length, pattern = main_progression(bars, lengths=(unit, unit * 2, max(1, unit // 2)))
     steps = progression_steps(bars, pattern, per_bar)
     right, left = split_hands(placed)
     lh = left_hand_pattern(left, chords, beats, first, per_bar)
     singing = singing_per_bar(vocals_wav, bars)
-    sections = song_map_by_phrases(bars, bar_features(music_wav, bars), singing)
+    phrases: list[dict] = []
+    sections = song_map_by_phrases(bars, bar_features(music_wav, bars), singing, phrase=phrase,
+                                   music_wav=music_wav, phrases_out=phrases)
     # chord vocabulary: how long each chord sounds in total
     use = Counter()
     for c in chords:
@@ -404,6 +465,7 @@ def analyze(chords: list[Chord], placed: list, beats: np.ndarray, first: int, pe
         "chords_used": [{"name": n, "numeral": roman(by_label[n], tonic), "seconds": round(t, 1)}
                         for n, t in use.most_common()],
         "sections": [{k: v for k, v in s.items() if k != "letter"} | {"pattern": s["letter"]} for s in sections],
+        "phrases": phrases,
         "left_hand": lh,
         "flourishes": flourishes(chords, right, beats, first, per_bar, tonic),
         "practice_progression": [{"chord": chord_label(c), "numeral": roman(c, tonic), "beats": n} for c, n in steps],
@@ -639,11 +701,20 @@ Write for two levels: "simple" (beginner: block chords, the basic shape) and "fa
 smoother voicings, the song's own left-hand feel, the colour chords). Use plain English, short
 sentences, chord names with flats/sharps as given, and Roman numerals only as a helpful aside.
 
+The song is cut into "phrases" (equal chunks of bars, numbered from 0). For each you get when it
+starts, how much of it is sung (0-1), how loud the backing is (dB), its chords, and which earlier
+phrases it is most like (similarity 1.0 = the same music; above about 0.95 is a repeat, below about
+0.85 is clearly different). Group the phrases into song parts like a musician would: repeats of the
+same music are the same part; a sung part that is louder and different from the verse is usually
+the chorus; unsung phrases at the start/end are the intro/outro. Put every phrase in exactly one
+group (a group can list phrases from different places in the song, e.g. every chorus).
+
 Return ONLY a JSON object, no other text, with exactly these keys:
 {{
  "overview": "2-4 sentences: key and mode, tempo and feel, what the song is built from",
  "progression": "2-4 sentences about the main progression: what it is, why it works, how it feels",
- "sections": {{"<section name as given, e.g. Verse>": "1-2 sentences on what happens there and how it differs", ...}},
+ "song_map": [{{"name": "Intro, Verse, Pre-chorus, Chorus, Bridge, Instrumental or Outro", "phrases": [phrase numbers]}}, ...],
+ "sections": {{"<each name used in song_map>": "1-2 sentences on what happens there and how it differs", ...}},
  "left_hand": {{"simple": "1-2 sentences", "fancier": "1-3 sentences"}},
  "flourishes": ["one sentence per flourish worth practising, most important first (max 4)"],
  "practice": {{"simple": ["3-5 short steps"], "fancier": ["3-5 short steps"]}}
@@ -680,9 +751,7 @@ def write_explanation(analysis: dict, title: str, timeout: int = 300) -> dict | 
     brief = {k: analysis[k] for k in ("key", "beats_per_bar", "tempo_bpm", "main_progression",
                                       "chords_used", "left_hand", "flourishes", "practice_progression")}
     brief["chords_used"] = brief["chords_used"][:12]
-    brief["sections"] = [{"name": s["name"], "pattern": s["pattern"], "bars": s["bars"],
-                          "start_seconds": round(s["start"]), "first_4_bars": s["progression"]}
-                         for s in analysis["sections"]]
+    brief["phrases"] = [{k: v for k, v in p.items() if k != "end"} for p in analysis.get("phrases", [])]
     prompt = GUIDE_PROMPT.format(title=title, analysis=json.dumps(brief))
     try:
         run = subprocess.run([exe, "-p", "--output-format", "text"], input=prompt, capture_output=True,
@@ -741,6 +810,9 @@ def build_guide(analysis: dict, out_dir: Path, title: str, song_audio: str,
                                    out_dir / f"guide_{level}.mid", a["beats_per_bar"])
             to_mp3(midi_to_wav_array(mid), out_dir / f"guide_{level}.mp3")
     text = explanation or plain_explanation(a)
+    named = sections_from_names(a.get("phrases", []), text.get("song_map") or []) if explanation else None
+    if named:
+        a = dict(a, sections=named)
     data = {"title": title, "analysis": a, "text": text, "song": song_audio}
     page = GUIDE_PAGE.replace("__TITLE__", html_lib.escape(title)).replace(
         "__DATA__", json.dumps(data, separators=(",", ":")).replace("</", "<\\/"))
