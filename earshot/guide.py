@@ -1045,8 +1045,9 @@ function render() {
   $("progHint").textContent = level === "simple"
     ? "Simple: left hand plays the root, right hand the plain chord. Practice recording below (a little slower than the song)."
     : "Fancier: the right hand moves to the closest shape of each chord so it barely moves; the left hand plays the song's own pattern.";
-  const src = `guide_${level}.mp3`;
-  if (!$("progAudio").src.endsWith(src)) $("progAudio").src = src;
+  // file names written out in full: the website swaps each quoted name for its cloud link
+  const src = { simple: "guide_simple.mp3", fancier: "guide_fancier.mp3" }[level];
+  if ($("progAudio").dataset.level !== level) { $("progAudio").src = src; $("progAudio").dataset.level = level; }
   const lh = T.left_hand || {};
   $("lh").textContent = lh[level] || "";
   $("practice").innerHTML = "";

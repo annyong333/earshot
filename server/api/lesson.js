@@ -1,6 +1,6 @@
 // Links for opening a finished lesson on the website.
 //
-// GET /api/lesson?id=ID&part=piano|guitar
+// GET /api/lesson?id=ID&part=piano|guitar|guide
 //   -> { page: url, media: { "piano.mp3": url } }   short-lived download links
 //
 // The lesson files live in private Blob storage. The browser downloads the page
@@ -11,7 +11,8 @@ import { issueSignedToken, presignUrl } from "@vercel/blob";
 import { redis, k, guard, parse } from "./_kit.js";
 
 // sound or video each page refers to; *_compare.mp3 is the left/right ear comparison
-const MEDIA = { piano: ["piano.mp3", "piano_compare.mp3"], guitar: ["video.mp4", "song.mp3", "guitar_compare.mp3"] };
+const MEDIA = { piano: ["piano.mp3", "piano_compare.mp3"], guitar: ["video.mp4", "song.mp3", "guitar_compare.mp3"],
+                guide: ["song.mp3", "guide_simple.mp3", "guide_fancier.mp3"] };
 const LINK_HOURS = 6;  // long enough to practise along without reloading
 
 export default async function handler(req, res) {
