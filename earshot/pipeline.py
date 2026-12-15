@@ -9,7 +9,7 @@ import numpy as np
 
 from earshot.audio import media_offset, midi_to_wav_array, side_by_side, to_mp3
 from earshot.cleanup import drop_faint_notes, keep_real_attacks, merge_false_repeats, playback_velocity
-from earshot.beats import steady_beats, track_beats
+from earshot.beats import lock_to_attacks, steady_beats, track_beats
 from earshot.chords import detect_chords, tidy_chords
 from earshot.download import fetch_audio, fetch_video
 from earshot.fretting import best_fretting, mark_legato
@@ -185,6 +185,9 @@ def piano_score(source: str, title: str | None = None) -> Path:
                                           "downbeats": downbeats.tolist()}))
 
     beats = steady_beats(beats, stem)
+    # line the beats up with the piano itself, not the whole band
+    attacks = np.unique(np.round([n.start for n in notes], 2))
+    beats = lock_to_attacks(beats, attacks[np.r_[True, np.diff(attacks) > 0.04]])
     bass = song_dir / "bass.wav"
     chords = tidy_chords(detect_chords(notes, beats, bass if bass.exists() else None),
                          float(np.median(np.diff(beats))))

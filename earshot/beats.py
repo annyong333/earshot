@@ -55,3 +55,42 @@ def steady_beats(beats: np.ndarray, stem_wav: Path, tightness: float = 400) -> n
                                         bpm=60 / period, tightness=tightness,
                                         units="time", trim=False)
     return np.asarray(steady)
+
+
+def lock_to_attacks(beats: np.ndarray, attacks: np.ndarray, sub: int = 4,
+                    reach: float = 2.0, most: float = 0.25, passes: int = 3) -> np.ndarray:
+    """Nudge each beat so the instrument's own note attacks nearby sit on the
+    sixteenth-note grid (`sub` slots per beat).
+
+    The beat tracker listens to the whole mix (voice, guitar, drums), which in
+    a loosely played song isn't locked to the piano: in Oh My Mother the piano
+    wandered 60 ms either side of the grid from one stretch to the next, so
+    notes were written in the wrong rhythm slots. For each beat we take the
+    attacks within `reach` beats (closer ones count more), find where they sit
+    within a slot on average, and move the beat by that much, at most `most`
+    of a slot, and only where the attacks agree. Shifts are smoothed so the
+    tempo stays even; the number of beats never changes."""
+    def to_beats(t: float, b: np.ndarray) -> float:
+        i = int(np.clip(np.searchsorted(b, t) - 1, 0, len(b) - 2))
+        return i + (t - b[i]) / (b[i + 1] - b[i])
+
+    b = np.asarray(beats, dtype=float).copy()
+    if len(b) < 3 or len(attacks) < 3:
+        return b
+    for _ in range(passes):
+        pos = np.array([to_beats(t, b) for t in attacks])
+        shift = np.zeros(len(b))
+        for i in range(len(b)):
+            near = np.abs(pos - i) <= reach
+            if near.sum() < 3:
+                continue
+            w = 1 - np.abs(pos[near] - i) / reach
+            z = (w * np.exp(2j * np.pi * pos[near] * sub)).sum() / w.sum()
+            if abs(z) < 0.2:          # attacks don't agree on a grid here: leave it
+                continue
+            off = np.clip(np.angle(z) / (2 * np.pi) / sub, -most / sub, most / sub)
+            span = (b[min(i + 1, len(b) - 1)] - b[max(i - 1, 0)]) / 2
+            shift[i] = off * span
+        b = b + np.convolve(shift, np.ones(3) / 3, mode="same")
+        b = np.maximum.accumulate(b + np.arange(len(b)) * 1e-6)   # keep them in order
+    return b

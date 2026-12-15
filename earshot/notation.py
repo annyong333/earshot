@@ -137,10 +137,17 @@ def _snap_to(pos: float, grid: list[float]) -> float:
     return float(whole + min(grid, key=lambda g: abs(g - frac)))
 
 
-def choose_beat_grids(positions: list[float]) -> dict[int, list[float]]:
+SIXTEENTH_SONG = 0.2   # share of beats in sixteenths that marks a sixteenth-note song
+EIGHTH_MOST_MOVE = 0.15  # in such a song, eighths may not move a note further (in beats)
+
+
+def choose_beat_grids(positions: list[float], eighth_most_move: float = 1.0
+                      ) -> dict[int, list[float]]:
     """Pick one grid (eighths, sixteenths or triplets) for each beat, so rhythms
     within a beat are never a confusing mix. Triplets must fit clearly better to
-    be chosen, and sixteenths must fit clearly better than plain eighths."""
+    be chosen, and sixteenths must fit clearly better than plain eighths.
+    `eighth_most_move`: eighths are only used if no note moves further than
+    this (in beats); a note on a sixteenth would move 0.25."""
     by_beat: dict[int, list[float]] = {}
     for pos in positions:
         by_beat.setdefault(int(np.floor(pos)), []).append(pos)
@@ -149,9 +156,11 @@ def choose_beat_grids(positions: list[float]) -> dict[int, list[float]]:
         err_s = sum(abs(_snap_to(p, STRAIGHT) - p) for p in ps)
         err_t = sum(abs(_snap_to(p, TRIPLET) - p) for p in ps)
         err_e = sum(abs(_snap_to(p, EIGHTHS) - p) for p in ps)
+        worst_e = max(abs(_snap_to(p, EIGHTHS) - p) for p in ps)
         if err_t < 0.6 * err_s or (_merges(ps, STRAIGHT) and not _merges(ps, TRIPLET)):
             grids[b] = TRIPLET
-        elif err_e <= err_s + EIGHTH_SLACK * len(ps) and not _merges(ps, EIGHTHS):
+        elif (err_e <= err_s + EIGHTH_SLACK * len(ps) and not _merges(ps, EIGHTHS)
+              and worst_e <= eighth_most_move):
             grids[b] = EIGHTHS
         else:
             grids[b] = STRAIGHT
@@ -183,6 +192,13 @@ def place_notes(notes: list[Note], beats: np.ndarray, first_downbeat: int
                 ) -> list[Placed]:
     starts = [time_to_beats(n.start, beats) for n in notes]
     grids = choose_beat_grids(starts)
+    # Rounding the odd sixteenth to an eighth keeps mostly-eighth music easy to
+    # read (Grapefruit Moon's published arrangement writes those as eighths).
+    # But when the music already runs in sixteenths (Oh My Mother: a steady
+    # stream of notes a sixteenth apart), rounding them moves notes a whole
+    # sixteenth from where they were played, so there it isn't allowed.
+    if grids and np.mean([g is STRAIGHT for g in grids.values()]) >= SIXTEENTH_SONG:
+        grids = choose_beat_grids(starts, EIGHTH_MOST_MOVE)
     placed = []
     for n, raw in zip(notes, starts):
         s = snap(raw, grids) - first_downbeat
