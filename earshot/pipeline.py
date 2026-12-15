@@ -233,7 +233,37 @@ def piano_score(source: str, title: str | None = None) -> Path:
     html = render_html(xml, song_dir / "piano.html", title, timing=grid, audio="piano.mp3",
                        note=note, compare="piano_compare.mp3")
     print(f"Wrote {xml}, {midi}, piano.mp3 and {html}")
+    per_bar = score.parts[0].recurse().getElementsByClass("TimeSignature")[0].numerator
+    try:
+        song_guide(wav, song_dir, title, notes, chords, placed, grid, per_bar)
+    except Exception as e:   # the guide is a bonus: never lose the lesson over it
+        print(f"No song guide ({type(e).__name__}: {e})")
     return html
+
+
+def song_guide(wav: Path, song_dir: Path, title: str, notes: list[Note], chords: list,
+               placed: list, grid: tuple, per_bar: int) -> Path:
+    """The Song Guide (guide.html): key, main progression, song map, left hand,
+    flourishes and practice recordings, explained by Claude when the Claude
+    Code command line tool is on this PC (see earshot/guide.py)."""
+    from earshot.guide import analyze, build_guide, write_explanation
+    from earshot.notation import detect_key
+
+    k = detect_key(notes)
+    beats, first = grid
+    analysis = analyze(chords, placed, beats, first, per_bar, k.tonic.pitchClass, k.mode,
+                       song_dir / "vocals.wav", song_dir / "instrumental.wav")
+    (song_dir / "guide_analysis.json").write_text(json.dumps(analysis, indent=1))
+    text = write_explanation(analysis, title)
+    if text:
+        (song_dir / "guide_text.json").write_text(json.dumps(text, indent=1))
+    else:
+        print("Claude didn't write the guide's explanation; using the plain one")
+    if not (song_dir / "song.mp3").exists():
+        to_mp3(wav, song_dir / "song.mp3")     # the guide's song player
+    out = build_guide(analysis, song_dir, title, "song.mp3", text)
+    print(f"Wrote {out}")
+    return out
 
 
 if __name__ == "__main__":

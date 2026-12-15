@@ -264,7 +264,12 @@
     pc.className = `pc ${on ? "on" : "off"}`;
     pc.textContent = !lastSeen ? "PC hasn't checked in yet" : on ? "PC is on" : `PC last seen ${ago(lastSeen)}`;
   }
-  const PART_NAMES = { guitar: "Guitar", piano: "Piano" };
+  const PART_NAMES = { guitar: "Guitar", piano: "Piano", guide: "Song guide" };
+  // the lessons a finished song has in the cloud, plus its Song Guide when there is one
+  const lessonsOf = (s) => {
+    const have = (s.files || []).map((f) => f.name);
+    return [...s.parts, "guide"].filter((p) => have.includes(`${p}.html`));
+  };
   function renderSongs() {
     const list = $("songs");
     if (!songs.length) { list.replaceChildren(el("div", { class: "empty" }, "No songs yet. Search for one above.")); return; }
@@ -272,11 +277,11 @@
       const name = s.title || `YouTube ${s.videoId}`;
       let status, ready = [];
       if (s.status === "done") {
-        const inCloud = (s.files || []).map((f) => f.name);
-        ready = s.parts.filter((p) => inCloud.includes(`${p}.html`));
+        ready = lessonsOf(s);
         status = el("div", { class: "actions" }, ready.map((p) =>
-          el("button", { type: "button", class: "primary",
-            onclick: (e) => { e.stopPropagation(); openLesson(s.id, p); } }, `Open ${p} lesson ›`)));
+          el("button", { type: "button", class: p === "guide" ? "" : "primary",
+            onclick: (e) => { e.stopPropagation(); openLesson(s.id, p); } },
+            p === "guide" ? "Song guide ›" : `Open ${p} lesson ›`)));
       } else if (s.status === "failed") {
         status = el("div", {}, el("div", { class: "error", style: "margin:2px 0 0" }, s.error || "Failed"),
           el("div", { class: "actions" }, el("button", { type: "button", onclick: () => act({ retry: s.id }) }, "Try again")));
@@ -326,7 +331,7 @@
     document.body.style.overflow = "hidden";
     $("lesson-title").textContent = song ? (song.title || song.videoId) : "";
     const others = $("lesson-parts");
-    others.replaceChildren(...(song ? song.parts.filter((p) => p !== part && (song.files || []).some((f) => f.name === `${p}.html`)) : [])
+    others.replaceChildren(...(song ? lessonsOf(song).filter((p) => p !== part) : [])
       .map((p) => el("button", { type: "button", onclick: () => openLesson(id, p, "replace") }, PART_NAMES[p])));
     dropFrame();
     const mine = ++opening;
@@ -360,7 +365,7 @@
   $("back").addEventListener("click", () => history.state ? history.back() : (history.replaceState(null, "", location.pathname), closeLesson()));
   window.addEventListener("popstate", openFromHash);
   function openFromHash() {
-    const m = location.hash.match(/^#([a-f0-9]{12})\/(piano|guitar)$/);
+    const m = location.hash.match(/^#([a-f0-9]{12})\/(piano|guitar|guide)$/);
     if (m) openLesson(m[1], m[2], "none"); else closeLesson();
   }
 

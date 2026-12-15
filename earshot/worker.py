@@ -43,6 +43,9 @@ LOCK = WORK / "worker.lock"
 NS = "es"
 FILES = {"guitar": ["guitar.html", "video.mp4", "guitar_compare.mp3"],
          "piano": ["piano.html", "piano.mp3", "piano_compare.mp3"]}
+# The Song Guide comes with the piano lesson; it's a bonus, so a song without
+# one (the guide step failed) still counts as done.
+EXTRAS = {"piano": ["guide.html", "song.mp3", "guide_simple.mp3", "guide_fancier.mp3"]}
 # Lesson files stay in the cloud until the song is deleted, so the website
 # can open them from anywhere (the phone keeps its own copy as well).
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -150,10 +153,13 @@ def make(song: dict) -> None:
     folder = WORK / song["videoId"]
     files = []
     for kind in song["parts"]:
-        for name in FILES[kind]:
+        extras = EXTRAS.get(kind, []) if (folder / "guide.html").exists() else []
+        for name in FILES[kind] + extras:
             path = folder / name
             if not path.exists():
                 raise RuntimeError(f"{name} wasn't made")
+            if any(f["name"] == name for f in files):
+                continue   # song.mp3 can belong to both lessons
             pathname = f"songs/{song['id']}/{name}"
             upload(path, pathname)
             files.append({"name": name, "pathname": pathname, "size": path.stat().st_size})
