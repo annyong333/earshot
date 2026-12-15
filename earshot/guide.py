@@ -25,7 +25,19 @@ import numpy as np
 from earshot.chords import Chord
 from earshot.notation import beats_to_time
 
-NOTE_NAMES = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+FLATS = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
+SHARPS = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+NOTE_NAMES = list(FLATS)   # set for each song's key by `spell_for_key`
+
+
+def spell_for_key(tonic: int, mode: str) -> None:
+    """Sharps in sharp keys (D major: F#/A#, not Gb/Bb), flats in flat keys."""
+    from music21 import key as m21key
+
+    sharps = m21key.Key(SHARPS[tonic], mode).sharps
+    NOTE_NAMES[:] = SHARPS if sharps > 0 else FLATS
+    if sharps == 0:   # C major / A minor: the usual mixed spelling
+        NOTE_NAMES[:] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
 NUMERALS = ["I", "bII", "II", "bIII", "III", "IV", "#IV", "V", "bVI", "VI", "bVII", "VII"]
 MINORISH = {"m", "m7"}
 
@@ -61,7 +73,11 @@ class Bar:
     chords: list[tuple[float, Chord]] = field(default_factory=list)   # (beat in bar, chord)
 
     def signature(self) -> tuple[str, ...]:
-        names = [simple_name(c) for _, c in self.chords]
+        # a sus chord next to the plain chord on the same root just decorates it (Bsus4 -> Bm)
+        cs = [c for _, c in self.chords]
+        cs = [c for k, c in enumerate(cs) if not (c.quality.startswith("sus") and any(
+              o.root == c.root and not o.quality.startswith("sus") for o in cs[max(k - 1, 0):k + 2]))]
+        names = [simple_name(c) for c in cs]
         return tuple(n for i, n in enumerate(names) if i == 0 or n != names[i - 1]) or ("-",)
 
 
@@ -90,26 +106,34 @@ def bars_with_chords(chords: list[Chord], beats: np.ndarray, first: int, per_bar
 
 def main_progression(bars: list[Bar], lengths=(4, 8, 2)) -> tuple[int, tuple]:
     """The chord pattern the song keeps coming back to, as (length in bars,
-    tuple of bar signatures). A 4-bar pattern is the natural teaching unit, so
-    the most repeated one wins if it comes back at least 3 times; otherwise 8,
-    then 2 bars. (Scoring by count alone always picked a trivial 2-bar
-    "Gm ... F" in Oh My Mother.)"""
+    tuple of bar signatures). Repeats may differ in one bar (a misheard chord
+    shouldn't hide the pattern); the result takes the most common chord at
+    each position. The first length that comes back at least 3 times wins
+    (a 4-bar pattern is the natural teaching unit)."""
     sigs = [b.signature() for b in bars]
-    fallback = (4, ())
+    fallback = (lengths[0], ())
     for length in lengths:
-        counts = Counter(tuple(sigs[i:i + length]) for i in range(len(sigs) - length + 1))
-        good = [(n, pat) for pat, n in counts.items()
-                if n >= 2 and (len(set(pat)) > 1 or length == 1) and len({c for bar in pat for c in bar}) > 1
-                and not all(x == ("-",) for x in pat)]
-        if not good:
+        windows = [tuple(sigs[i:i + length]) for i in range(len(sigs) - length + 1)]
+        allowed = 1 if length >= 3 else 0
+        best = None
+        for i, w in enumerate(windows):
+            if len({c for bar in w for c in bar if c != "-"}) < 2:
+                continue
+            # starts of non-overlapping windows that match this one (up to `allowed` bars differ)
+            hits, last = [], -length
+            for j, v in enumerate(windows):
+                if j >= last + length and sum(x != y for x, y in zip(w, v)) <= allowed:
+                    hits.append(j); last = j
+            if best is None or len(hits) > len(best[1]):
+                best = (i, hits)
+        if not best or len(best[1]) < 2:
             continue
-        n, pat = max(good)
-        if n >= 3:
-            return length, pat
+        consensus = tuple(Counter(windows[j][k] for j in best[1]).most_common(1)[0][0] for k in range(length))
+        if len(best[1]) >= 3:
+            return length, consensus
         if not fallback[1]:
-            fallback = (length, pat)
+            fallback = (length, consensus)
     return fallback
-
 
 def _similar(a: list[tuple], b: list[tuple]) -> float:
     return sum(x == y for x, y in zip(a, b)) / max(len(a), 1)
@@ -179,6 +203,47 @@ def song_map(bars: list[Bar], block: int, singing: np.ndarray) -> list[dict]:
         else:
             s["name"] = "Interlude" if s["sung"] < 0.3 else f"Section {s['letter']}"
     return sections
+
+
+def texture_per_bar(placed: list, n_bars: int, per_bar: int) -> np.ndarray:
+    """How the piano is played in each bar: [note starts per beat, notes per
+    start]. Passenger Seat's B section rolls single notes (about 3 starts a
+    beat, 1 note each); its C section plays block chords (about 1.5 starts a
+    beat, 3 notes each). Same chords, very different part."""
+    out = np.zeros((n_bars, 2))
+    for b in range(n_bars):
+        ns = [p for p in placed if b * per_bar <= p.start < (b + 1) * per_bar]
+        starts = len({round(p.start * 12) for p in ns})
+        out[b] = (starts / per_bar, len(ns) / starts if starts else 0.0)
+    return out
+
+
+def _texture_gap(a: np.ndarray, b: np.ndarray) -> float:
+    """0 (played the same way) .. 1 (very differently), for two stretches of bars."""
+    x, y = a.mean(axis=0), b.mean(axis=0)
+    return float(np.mean([abs(p - q) / max(p, q, 1e-9) for p, q in zip(x, y)]))
+
+
+def repeat_length(feats: np.ndarray, per_bar: int) -> int | None:
+    """How many bars until the music repeats: the bar distance at which the
+    song best matches itself, among lengths a song section usually has
+    (16 to 64 beats). Passenger Seat's sections are 48 beats (16 bars of
+    3/4); assuming 32 cut them in the middle."""
+    n = len(feats)
+    if n < 8:
+        return None
+    S = feats @ feats.T / 2
+    best = None
+    for lag in range(2, n // 2 + 1):
+        beats = lag * per_bar
+        if not 16 <= beats <= 64:
+            continue
+        sim = float(np.mean([S[i, i + lag] for i in range(n - lag)]))
+        # a slight preference for the usual 32 beats, so near-ties don't pick odd lengths
+        sim += 0.01 if beats == 32 else 0.0
+        if best is None or sim > best[0]:
+            best = (sim, lag)
+    return best[1] if best else None
 
 
 def bar_features(wav: Path, bars: list[Bar]) -> np.ndarray:
@@ -266,7 +331,7 @@ def song_map_by_sound(bars: list[Bar], feats: np.ndarray, singing: np.ndarray,
 
 def song_map_by_phrases(bars: list[Bar], feats: np.ndarray, singing: np.ndarray,
                         phrase: int = 8, same: float = 0.8, music_wav: Path | None = None,
-                        phrases_out: list | None = None) -> list[dict]:
+                        phrases_out: list | None = None, texture: np.ndarray | None = None) -> list[dict]:
     """Sections as 8-bar phrases (the usual building block of a song), lined
     up with where the singing starts; matching phrases share a letter, and
     neighbouring phrases with the same letter join into one section."""
@@ -299,13 +364,18 @@ def song_map_by_phrases(bars: list[Bar], feats: np.ndarray, singing: np.ndarray,
     loud = _loudness_per_bar(music_wav, bars) if music_wav else np.zeros(n)
     phrases_out.clear()
     for i, ((a, z), letter) in enumerate(zip(pieces, letters)):
-        sims = [(j, float(np.mean([S[a + k, pa + k] for k in range(min(z - a, pz - pa))])))
+        # harmony match, minus how differently the piano is played (block chords vs a rolling pattern)
+        sims = [(j, float(np.mean([S[a + k, pa + k] for k in range(min(z - a, pz - pa))]))
+                 - (0.3 * _texture_gap(texture[a:z], texture[pa:pz]) if texture is not None else 0.0))
                 for j, (pa, pz) in enumerate(pieces[:i]) if min(z - a, pz - pa) > 0]
+        tex = texture[a:z].mean(axis=0) if texture is not None else (0.0, 0.0)
         phrases_out.append({"phrase": i, "bars": [a + 1, z], "start": round(bars[a].start, 1),
                             "end": round(bars[z - 1].end, 1),
                             "sung": round(float(singing[a:z].mean()), 2),
                             "loudness_db": round(float(loud[a:z].mean()), 1),
                             "chords": [list(sigs[k]) for k in range(a, z)],
+                            "playing": {"note_starts_per_beat": round(float(tex[0]), 1),
+                                        "notes_per_start": round(float(tex[1]), 1)},
                             "most_like_earlier": [{"phrase": j, "similarity": round(v, 2)}
                                                   for j, v in sorted(sims, key=lambda x: -x[1])[:3]]})
     sections: list[dict] = []
@@ -418,8 +488,11 @@ def progression_steps(bars: list[Bar], pattern: tuple, beats_per_bar: int) -> li
     sigs = [b.signature() for b in bars]
     L = len(pattern)
     at = next((i for i in range(len(sigs) - L + 1) if tuple(sigs[i:i + L]) == tuple(pattern)), None)
-    if at is None:
-        return []
+    if at is None:   # the closest stretch (a repeat may differ in a bar)
+        diffs = [sum(x != y for x, y in zip(sigs[i:i + L], pattern)) for i in range(len(sigs) - L + 1)]
+        if not diffs:
+            return []
+        at = int(np.argmin(diffs))
     steps: list[tuple[Chord, float]] = []
     for b in bars[at:at + L]:
         marks = [pos for pos, _ in b.chords] + [beats_per_bar]
@@ -438,19 +511,27 @@ def analyze(chords: list[Chord], placed: list, beats: np.ndarray, first: int, pe
     """`placed`: the lesson's written notes; `music_wav`: the song without vocals."""
     from earshot.notation import split_hands
 
+    spell_for_key(tonic, mode)
     bars = bars_with_chords(chords, beats, first, per_bar)
     # phrases are about 32 beats (8 bars of 4/4, 4 bars of 6/4) and a
     # progression about 16 (4 bars of 4/4, 2 or 3 of 6/4)
-    phrase = max(2, round(32 / per_bar))
-    unit = max(1, round(16 / per_bar))
+    feats = bar_features(music_wav, bars)
+    phrase = repeat_length(feats, per_bar) or max(2, round(32 / per_bar))
+    # the progression is the phrase if that's short (up to 32 beats), else half of it
+    unit = phrase if phrase * per_bar <= 32 else max(1, phrase // 2)
     length, pattern = main_progression(bars, lengths=(unit, unit * 2, max(1, unit // 2)))
+    # start the loop on the home chord, the way it's taught (D D A Bm, not Bm D D A)
+    home = NOTE_NAMES[tonic] + ("m" if mode == "minor" else "")
+    starts = [k for k, bar in enumerate(pattern) if bar and bar[0] == home]
+    if starts and starts[0]:
+        pattern = pattern[starts[0]:] + pattern[:starts[0]]
     steps = progression_steps(bars, pattern, per_bar)
     right, left = split_hands(placed)
     lh = left_hand_pattern(left, chords, beats, first, per_bar)
     singing = singing_per_bar(vocals_wav, bars)
     phrases: list[dict] = []
-    sections = song_map_by_phrases(bars, bar_features(music_wav, bars), singing, phrase=phrase,
-                                   music_wav=music_wav, phrases_out=phrases)
+    sections = song_map_by_phrases(bars, feats, singing, phrase=phrase, music_wav=music_wav,
+                                   phrases_out=phrases, texture=texture_per_bar(placed, len(bars), per_bar))
     # chord vocabulary: how long each chord sounds in total
     use = Counter()
     for c in chords:
@@ -477,7 +558,8 @@ def analyze(chords: list[Chord], placed: list, beats: np.ndarray, first: int, pe
 
 def _chord_from_simple(name: str) -> Chord:
     minor = name.endswith("m")
-    root = NOTE_NAMES.index(name[:-1] if minor else name) if name != "-" else 0
+    n = name[:-1] if minor else name
+    root = (SHARPS.index(n) if n in SHARPS else FLATS.index(n)) if name != "-" else 0
     return Chord(0, 0, root, "m" if minor else "")
 
 
@@ -702,18 +784,23 @@ smoother voicings, the song's own left-hand feel, the colour chords). Use plain 
 sentences, chord names with flats/sharps as given, and Roman numerals only as a helpful aside.
 
 The song is cut into "phrases" (equal chunks of bars, numbered from 0). For each you get when it
-starts, how much of it is sung (0-1), how loud the backing is (dB), its chords, and which earlier
+starts, how much of it is sung (0-1), how loud the backing is (dB), its chords, how the piano is
+played ("playing": note starts per beat, and notes per start: about 1 = single notes / a rolling
+pattern, 3 or more = block chords; a clear change in this is a new part), and which earlier
 phrases it is most like (similarity 1.0 = the same music; above about 0.95 is a repeat, below about
 0.85 is clearly different). Group the phrases into song parts like a musician would: repeats of the
-same music are the same part; a sung part that is louder and different from the verse is usually
-the chorus; unsung phrases at the start/end are the intro/outro. Put every phrase in exactly one
+same music are the same part. Many songs (especially folk, indie and singer-songwriter songs) have
+NO chorus: don't invent one. Only call a part "Chorus" if it's a sung part that returns and is
+clearly the song's high point; otherwise use neutral names: "A section", "B section", "C section"
+(in order of first appearance), with "Intro"/"Outro" for unsung phrases at the start/end. If the
+intro or ending plays the same music as a sung section, say so in its description. Put every phrase in exactly one
 group (a group can list phrases from different places in the song, e.g. every chorus).
 
 Return ONLY a JSON object, no other text, with exactly these keys:
 {{
  "overview": "2-4 sentences: key and mode, tempo and feel, what the song is built from",
  "progression": "2-4 sentences about the main progression: what it is, why it works, how it feels",
- "song_map": [{{"name": "Intro, Verse, Pre-chorus, Chorus, Bridge, Instrumental or Outro", "phrases": [phrase numbers]}}, ...],
+ "song_map": [{{"name": "Intro, A section, B section, C section, Verse, Chorus, Bridge, Instrumental or Outro", "phrases": [phrase numbers]}}, ...],
  "sections": {{"<each name used in song_map>": "1-2 sentences on what happens there and how it differs", ...}},
  "left_hand": {{"simple": "1-2 sentences", "fancier": "1-3 sentences"}},
  "flourishes": ["one sentence per flourish worth practising, most important first (max 4)"],
@@ -826,8 +913,8 @@ def _chord_from_label(label: str) -> Chord:
     name, _, bass = label.partition("/")
     root_name = name[:2] if len(name) > 1 and name[1] in "b#" else name[:1]
     quality = name[len(root_name):]
-    root = NOTE_NAMES.index(root_name)
-    return Chord(0, 0, root, quality, NOTE_NAMES.index(bass) if bass else None)
+    pc = lambda n: SHARPS.index(n) if n in SHARPS else FLATS.index(n)
+    return Chord(0, 0, pc(root_name), quality, pc(bass) if bass else None)
 
 
 GUIDE_PAGE = r"""<!doctype html>

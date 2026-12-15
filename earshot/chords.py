@@ -65,6 +65,9 @@ def _templates():
     return out
 
 
+LOW_BOOST = 1.0      # extra weight for notes below middle C (set by tuning)
+
+
 def beat_chroma(notes: list[Note], edges: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """12-note loudness summary and bass-note summary for each beat span."""
     n = len(edges) - 1
@@ -80,7 +83,7 @@ def beat_chroma(notes: list[Note], edges: np.ndarray) -> tuple[np.ndarray, np.nd
         for j in idx:
             x = notes[j]
             w = (min(b, x.end) - max(a, x.start)) * x.velocity / 127
-            chroma[i, x.pitch % 12] += w
+            chroma[i, x.pitch % 12] += w * (LOW_BOOST if x.pitch < 60 else 1.0)
             if x.pitch <= low + 2:
                 bass[i, x.pitch % 12] += w
     return chroma, bass
@@ -114,7 +117,9 @@ def bass_stem_chroma(bass_wav: Path, edges: np.ndarray) -> np.ndarray:
 
 
 def detect_chords(notes: list[Note], beats: np.ndarray, bass_wav: Path | None = None,
-                  change_penalty: float = 0.12, bass_weight: float = 1.5) -> list[Chord]:
+                  change_penalty: float = 0.12, bass_weight: float = 1.5,
+                  low_note_weight: float = 0.25, slash_needs_full_chord: bool = True,
+                  wrong_bass_cost: float = 0.0) -> list[Chord]:
     edges = np.append(beats, beats[-1] + np.median(np.diff(beats)))
     chroma, bass = beat_chroma(notes, edges)
     stem_bass = bass_stem_chroma(bass_wav, edges) if bass_wav else None
@@ -145,8 +150,17 @@ def detect_chords(notes: list[Note], beats: np.ndarray, bass_wav: Path | None = 
             # a slash chord needs that bass note to be plainly the loudest low note
             if sb is not None and not (bass_top[i] == sb or (stem_top[i] == sb)):
                 continue
+            # ...and the chord above it played in full: F-A-C over G is F/G, but
+            # just D and A over an A bass is an A chord (Passenger Seat), not D/A
+            if sb is not None and slash_needs_full_chord and not all(
+                    present[(root + iv) % 12] for iv in QUALITIES[q][:3]):
+                continue
             low = root if sb is None else sb
-            score[i, j] = c @ t + 0.25 * bnorm[low] + PRIOR[q] + cost
+            score[i, j] = c @ t + low_note_weight * bnorm[low] + PRIOR[q] + cost
+            # a clear bass note that isn't this chord's bass: Bm7 over an A in the
+            # bass is far less likely than an A chord (Passenger Seat)
+            if bass_top[i] >= 0 and bass_top[i] != low:
+                score[i, j] -= wrong_bass_cost
             if stem_bass is not None:
                 score[i, j] += bass_weight * (stem_bass[i, low] - stem_bass[i].mean())
 
