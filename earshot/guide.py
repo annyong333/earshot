@@ -553,7 +553,24 @@ def analyze(chords: list[Chord], placed: list, beats: np.ndarray, first: int, pe
         "voicings": voicings([c for c, _ in steps]),
         "bars": [{"bar": b.number, "start": round(b.start, 2),
                   "chords": [[pos, chord_label(c), roman(c, tonic)] for pos, c in b.chords]} for b in bars],
+        "timeline": chord_timeline(chords, tonic),
+        "beat_times": [round(float(b), 3) for b in beats],
     }
+
+
+def chord_timeline(chords: list[Chord], tonic: int) -> list[dict]:
+    """Every chord change in the song, in order, with where the hands go, for
+    the play-along. The fancier right hand moves to the nearest shape of each
+    next chord, as in the practice progression."""
+    merged: list[Chord] = []
+    for c in sorted(chords, key=lambda c: c.start):
+        if merged and chord_label(merged[-1]) == chord_label(c) and c.start - merged[-1].end < 0.5:
+            merged[-1] = Chord(merged[-1].start, c.end, c.root, c.quality, c.bass)
+        else:
+            merged.append(Chord(c.start, c.end, c.root, c.quality, c.bass))
+    return [{"start": round(c.start, 2), "end": round(c.end, 2), "chord": chord_label(c),
+             "numeral": roman(c, tonic), "simple": v["simple"], "fancier": v["fancier"]}
+            for c, v in zip(merged, voicings(merged))]
 
 
 def _chord_from_simple(name: str) -> Chord:
@@ -963,6 +980,36 @@ GUIDE_PAGE = r"""<!doctype html>
             padding: 8px 16px; box-shadow: 0 -2px 8px rgba(0,0,0,.06); }
   #player .row { max-width: 760px; margin: 0 auto; }
   #now { font-size: 13px; color: var(--muted); }
+  /* play-along */
+  #playCard.full { position: fixed; inset: 0; z-index: 20; margin: 0; border-radius: 0; overflow: auto;
+                   display: flex; flex-direction: column; justify-content: center; padding: 16px max(16px, 4vw); }
+  .pa-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .pa-top h2 { margin: 0; }
+  .btn { font: inherit; font-size: 14px; padding: 6px 12px; border-radius: 10px; border: 1px solid var(--line);
+         background: var(--card); color: var(--text); cursor: pointer; }
+  .btn[aria-pressed=true], .btn.go { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .pa-now { display: flex; align-items: baseline; gap: 12px; margin: 10px 0 4px; min-height: 58px; }
+  .pa-name { font-size: 48px; font-weight: 700; line-height: 1.1; }
+  .pa-sec { margin-left: auto; font-size: 14px; color: #fff; border-radius: 999px; padding: 2px 10px; }
+  #paKeys svg { width: 100%; height: auto; max-height: 34vh; display: block; }
+  .pa-next { display: flex; align-items: baseline; gap: 8px; margin-top: 10px; }
+  .pa-next b { font-size: 22px; }
+  .pa-bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 6px; }
+  .pa-bar i { display: block; height: 100%; width: 0; background: var(--rh); }
+  .pa-strip { position: relative; height: 64px; overflow: hidden; margin: 14px 0 10px; border-radius: 10px;
+              background: #f4f4f5; cursor: pointer; touch-action: pan-y; }
+  #paTrack { position: absolute; top: 0; bottom: 0; left: 0; will-change: transform; }
+  .pa-chord { position: absolute; top: 22px; bottom: 6px; border-left: 2px solid #fff; background: #e4e4e7;
+              font-size: 15px; font-weight: 600; padding: 6px 6px; overflow: hidden; white-space: nowrap; }
+  .pa-chord.on { background: var(--rh); color: #fff; }
+  .pa-label { position: absolute; top: 2px; font-size: 11px; font-weight: 600; white-space: nowrap; padding-left: 4px;
+              border-left: 2px solid; }
+  .pa-line { position: absolute; top: 0; bottom: 0; left: 25%; width: 2px; background: var(--accent); }
+  .pa-ctrl { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .pa-ctrl select { font: inherit; font-size: 14px; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--line);
+                    background: var(--card); color: var(--text); max-width: 100%; }
+  .pa-speed { display: flex; gap: 4px; }
+  #paTime { font-variant-numeric: tabular-nums; }
 </style></head>
 <body>
 <main>
@@ -972,6 +1019,27 @@ GUIDE_PAGE = r"""<!doctype html>
     <button data-level="simple" aria-pressed="true">Simple</button>
     <button data-level="fancier" aria-pressed="false">Fancier</button>
   </div>
+
+  <section class="card" id="playCard">
+    <div class="pa-top"><h2>Play along</h2><button class="btn" id="paFull" type="button">Full screen</button></div>
+    <div class="pa-now"><span class="pa-name" id="paName">–</span><span class="muted" id="paNum"></span>
+      <span class="pa-sec" id="paSec" hidden></span></div>
+    <div id="paKeys"></div>
+    <div class="legend"><i style="background:var(--lh)"></i>left hand<i style="background:var(--rh)"></i>right hand</div>
+    <div class="pa-next"><span class="muted">Next</span> <b id="paNext"></b> <span class="muted" id="paIn"></span></div>
+    <div class="pa-bar"><i id="paFill"></i></div>
+    <div class="pa-strip" id="paStrip" title="Tap a chord to jump there"><div id="paTrack"></div><div class="pa-line"></div></div>
+    <div class="pa-ctrl">
+      <button class="btn go" id="paPlay" type="button">▶ Play</button>
+      <span class="muted" id="paTime">0:00</span>
+      <span class="pa-speed" role="group" aria-label="Speed">
+        <button class="btn" type="button" data-speed="0.5">50%</button>
+        <button class="btn" type="button" data-speed="0.75">75%</button>
+        <button class="btn" type="button" data-speed="1" aria-pressed="true">100%</button>
+      </span>
+      <select id="paLoop" aria-label="Repeat a part"><option value="">Repeat a part…</option></select>
+    </div>
+  </section>
 
   <section class="card"><h2>The big picture</h2><p id="overview"></p></section>
 
@@ -1017,8 +1085,8 @@ $("progression").textContent = T.progression || "";
 
 const ALL = A.voicings.flatMap(v => [...v.simple.left, ...v.simple.right, ...v.fancier.left, ...v.fancier.right]);
 const LO = Math.floor(Math.min(...ALL, 48) / 12) * 12, HI = Math.ceil((Math.max(...ALL, 72) + 1) / 12) * 12 - 1;
-function keyboard(left, right) {
-  const lo = LO, hi = HI, BLACK = new Set([1, 3, 6, 8, 10]);
+function keyboard(left, right, lo = LO, hi = HI) {
+  const BLACK = new Set([1, 3, 6, 8, 10]);
   const whites = []; for (let p = lo; p <= hi; p++) if (!BLACK.has(p % 12)) whites.push(p);
   const W = 7, H = 40, w = whites.length * W;
   let s = `<svg viewBox="0 0 ${w} ${H}" xmlns="http://www.w3.org/2000/svg">`;
@@ -1081,6 +1149,85 @@ for (const [name, secs] of byName) {
   }
   row.onclick = () => playFrom(secs[0]); $("sections").append(row);
 }
+
+// ---------- play-along ----------
+const TL = A.timeline || [], BT = A.beat_times || [];
+const PX = 70;                      // strip pixels per second of the song
+const PA_NOTES = TL.flatMap(c => [...c.simple.left, ...c.simple.right, ...c.fancier.left, ...c.fancier.right]);
+const PA_LO = Math.floor(Math.min(...PA_NOTES, 48) / 12) * 12, PA_HI = Math.ceil((Math.max(...PA_NOTES, 72) + 1) / 12) * 12 - 1;
+const secAt = t => A.sections.find(s => t >= s.start && t < s.end);
+function chordAt(t) {               // index of the chord sounding at t (-1 before the first)
+  let lo = 0, hi = TL.length - 1, at = -1;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (TL[m].start <= t) { at = m; lo = m + 1; } else hi = m - 1; }
+  return at;
+}
+const beatsBetween = (a, b) => BT.filter(x => x > a + 0.05 && x <= b + 0.05).length;
+if (!TL.length) $("playCard").hidden = true;
+for (const sec of A.sections) {
+  const l = document.createElement("div"); l.className = "pa-label";
+  l.style.left = `${sec.start * PX}px`; l.style.borderColor = l.style.color = colorOf(sec.pattern);
+  l.textContent = sec.name; $("paTrack").append(l);
+}
+const blocks = TL.map(c => {
+  const b = document.createElement("div"); b.className = "pa-chord";
+  b.style.left = `${c.start * PX}px`; b.style.width = `${Math.max(c.end - c.start, 0.1) * PX}px`;
+  b.textContent = c.chord; $("paTrack").append(b); return b;
+});
+$("paStrip").onclick = e => {       // tap the strip: jump to that moment
+  const r = $("paStrip").getBoundingClientRect();
+  song.currentTime = Math.max(0, song.currentTime + (e.clientX - r.left - r.width * 0.25) / PX);
+};
+$("paPlay").onclick = () => song.paused ? song.play() : song.pause();
+song.addEventListener("play", () => $("paPlay").textContent = "❚❚ Pause");
+song.addEventListener("pause", () => $("paPlay").textContent = "▶ Play");
+document.querySelectorAll("[data-speed]").forEach(b => b.onclick = () => {
+  song.playbackRate = +b.dataset.speed;
+  if ("preservesPitch" in song) song.preservesPitch = true;
+  document.querySelectorAll("[data-speed]").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+});
+A.sections.forEach((sec, i) => {
+  const o = document.createElement("option"); o.value = i; o.textContent = `Repeat ${sec.name} (${fmt(sec.start)})`;
+  $("paLoop").append(o);
+});
+let loop = null;
+$("paLoop").onchange = () => {
+  loop = $("paLoop").value === "" ? null : A.sections[+$("paLoop").value];
+  if (loop) { song.currentTime = loop.start; song.play(); }
+};
+$("paFull").onclick = () => {
+  const full = $("playCard").classList.toggle("full");
+  $("paFull").textContent = full ? "Close" : "Full screen";
+  document.body.style.overflow = full ? "hidden" : "";
+};
+let shown = null;
+function tick() {
+  const t = song.currentTime || 0;
+  if (loop && t >= loop.end - 0.05) song.currentTime = loop.start;
+  const i = chordAt(t), cur = TL[i], nxt = TL[i + 1];
+  const key = `${i}|${level}`;
+  if (key !== shown) {              // redraw only when the chord (or level) changes
+    shown = key;
+    blocks.forEach((b, k) => b.classList.toggle("on", k === i));
+    $("paName").textContent = cur ? cur.chord : "–";
+    $("paNum").textContent = cur ? cur.numeral : "";
+    const v = cur ? cur[level] : { left: [], right: [] };
+    $("paKeys").innerHTML = keyboard(v.left, v.right, PA_LO, PA_HI);
+    $("paNext").textContent = nxt ? nxt.chord : "end";
+  }
+  const sec = secAt(t);
+  $("paSec").hidden = !sec;
+  if (sec) { $("paSec").textContent = sec.name; $("paSec").style.background = colorOf(sec.pattern); }
+  if (nxt) {
+    const n = beatsBetween(t, nxt.start);
+    $("paIn").textContent = n <= 0 ? "now" : `in ${n} beat${n > 1 ? "s" : ""}`;
+    const from = cur ? cur.start : 0;
+    $("paFill").style.width = `${Math.min(100, 100 * (t - from) / Math.max(nxt.start - from, 0.01))}%`;
+  } else { $("paIn").textContent = ""; $("paFill").style.width = "0"; }
+  $("paTrack").style.transform = `translateX(${$("paStrip").clientWidth * 0.25 - t * PX}px)`;
+  $("paTime").textContent = `${fmt(t)} / ${fmt(song.duration || 0)}`;
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
 
 // flourishes and the chord list
 const fl = T.flourishes || [];
