@@ -8,7 +8,8 @@ from pathlib import Path
 import numpy as np
 
 from earshot.audio import media_offset, midi_to_wav_array, side_by_side, to_mp3
-from earshot.cleanup import drop_faint_notes, keep_real_attacks, merge_false_repeats, playback_velocity
+from earshot.cleanup import (drop_faint_notes, drop_overtones, keep_real_attacks, merge_false_repeats,
+                             playback_velocity)
 from earshot.beats import lock_to_attacks, steady_beats, track_beats
 from earshot.chords import detect_chords, tidy_chords
 from earshot.download import fetch_audio, fetch_video
@@ -212,7 +213,7 @@ def piano_steps(wav: Path, song_dir: Path, online: bool = True) -> PianoSteps:
             notes, _ = transcribe_piano(stem, raw_midi)
             notes_file.write_text(json.dumps([asdict(n) for n in notes]))
     pedals = pedals_from_midi(raw_midi) if raw_midi.exists() else []
-    notes = drop_faint_notes(keep_real_attacks(notes, stem), stem)
+    notes = drop_overtones(drop_faint_notes(keep_real_attacks(notes, stem), stem), stem)
     notes = merge_false_repeats(notes, stem)
 
     beats_file = song_dir / "beats.json"

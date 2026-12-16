@@ -99,6 +99,40 @@ def playback_velocity(velocity: int, pitch: int, t: float, wav_path: Path,
     return max(1, int(round(velocity * 10 ** (-(min(below, soften_from + most) - soften_from) / 40))))
 
 
+def _onset_level(db: np.ndarray, fps: float, pitch: int, t: float) -> float:
+    """Loudest level (dB) at `pitch` in the 0.1 s after `t`."""
+    f = int(t * fps)
+    rows = [BINS_PER_SEMITONE * (pitch - LOWEST) + k for k in range(BINS_PER_SEMITONE)]
+    seg = db[rows, f:f + max(int(0.1 * fps), 1)]
+    return float(seg.max()) if seg.size else -99.0
+
+
+def drop_overtones(notes: list[Note], wav_path: Path, together: float = 0.06,
+                   lowest: int = 72, weaker: float = 4.0) -> list[Note]:
+    """Drop notes that are another note's overtones, not keys pressed.
+
+    A piano string also sounds at 2, 3 and 4 times its pitch (an octave, an
+    octave and a fifth, two octaves up), and the note detector sometimes
+    reports those as notes, far too high (Grapefruit Moon bar 21: B4 with B5
+    and F#6 on top). A note from C5 up (`lowest`) that starts with a lower note
+    (within `together` s) sitting 12, 19 or 24 semitones below it is dropped
+    when, in the recording, it is at least `weaker` dB weaker than that note.
+    A real octave played on top sounds about as strong as the note below
+    (Grapefruit Moon's octaves: -1 dB); an overtone doesn't (-6 to -12 dB)."""
+    db, fps = _pitch_db(wav_path)
+    out = []
+    for n in notes:
+        if n.pitch >= lowest:
+            under = [m for m in notes if m is not n and abs(m.start - n.start) <= together
+                     and n.pitch - m.pitch in (12, 19, 24)]
+            mine = _onset_level(db, fps, n.pitch, n.start)
+            if any(mine <= _onset_level(db, fps, m.pitch, m.start) - weaker for m in under):
+                continue
+        out.append(n)
+    print(f"Dropped {len(notes) - len(out)} overtones heard as notes; {len(out)} remain")
+    return out
+
+
 def merge_false_repeats(notes: list[Note], wav_path: Path, small_rise: float = 3.0,
                         quick_rise: float = 6.0, quick_gap: float = 0.2) -> list[Note]:
     """Merge re-strikes that show no real jump in loudness into the previous note."""
