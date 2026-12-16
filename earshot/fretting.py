@@ -158,7 +158,23 @@ def _maybe_overtone(n: Note, event: list[Note]) -> bool:
                for m in event)
 
 
-def candidates(event: list[Note], open_strings: list[int]):
+# In an open tuning the strings ring a big chord on their own, and the
+# detector often hears a string's octave (or octave and a fifth) as a separate,
+# quieter note. Keeping those dragged Carissa's tab up to frets 9-14 when the
+# real part is open strings and frets 0-2. So when tabbing an open tuning, an
+# overtone-like note well quieter than the note below it is dropped for free.
+QUIET_OVERTONE = 0.7   # at most this loud, relative to the lower note
+# Extra costs on top of WEIGHTS when tabbing an open tuning: a small bonus for
+# each open string, and a steeper cost for playing high up the neck.
+OPEN_RULES = {"open": -0.1, "height": 0.11}
+
+
+def _quiet_overtone(n: Note, event: list[Note]) -> bool:
+    return any(n.pitch - m.pitch in (12, 19, 24) and n.velocity < QUIET_OVERTONE * m.velocity
+               for m in event)
+
+
+def candidates(event: list[Note], open_strings: list[int], open_tuning: bool = False):
     """All playable ways to finger one chord, cheapest first.
 
     Returns a list of (cost, [(string idx, fret, note)]). A note that might be
@@ -176,7 +192,7 @@ def candidates(event: list[Note], open_strings: list[int]):
             skip = UNPLAYABLE
         elif _maybe_overtone(n, event):
             opts.append(None)
-            skip = OVERTONE_SKIP
+            skip = 0.0 if open_tuning and _quiet_overtone(n, event) else OVERTONE_SKIP
         else:
             skip = None
         options.append((opts, skip))
@@ -219,14 +235,21 @@ def _position(combo) -> float | None:
 
 
 def fret_song(notes: list[Note], capo: int, tuning_shift: int = 0,
-              style: str = "auto", tuning: str = "standard") -> Fretting:
+              style: str = "auto", tuning: str = "standard",
+              open_rules: bool = False) -> Fretting:
     """Choose a string and fret for every note.
 
     style: "auto" decides passage by passage between open-position and lead
-    playing; "open" or "lead" uses one style for the whole song."""
+    playing; "open" or "lead" uses one style for the whole song.
+
+    open_rules (for the final tab of an open-tuning song): drop quiet
+    overtones, and let the hand move for free while only open strings sound,
+    as players of open-tuning riffs do. Without it, a passage up the neck
+    kept the hand "parked" there through the open strings that followed, so
+    the next low note was played at fret 10 instead of fret 1."""
     open_strings = [o + tuning_shift + capo for o in TUNINGS[tuning]]
     events = group_events(notes)
-    layers = [(ev, candidates(ev, open_strings)) for ev in events]
+    layers = [(ev, candidates(ev, open_strings, open_rules)) for ev in events]
     leads = lead_amounts(events, style)
 
     # Viterbi: best total cost ending in each candidate of each event
@@ -247,6 +270,8 @@ def fret_song(notes: list[Note], capo: int, tuning_shift: int = 0,
             c_cost += ((1 - lead) * WEIGHTS["open"] + lead * LEAD_WEIGHTS["open"]) * opens
             if pos is not None:   # swap part of the height cost for the lead one
                 c_cost += lead * (LEAD_WEIGHTS["height"] - WEIGHTS["height"]) * pos
+            if open_rules:  # open-tuning parts live on the open strings, low on the neck
+                c_cost += OPEN_RULES["open"] * opens + OPEN_RULES["height"] * (pos or 0.0)
             if prev_layer is None:
                 costs.append(c_cost)
                 ptrs.append(-1)
@@ -256,7 +281,7 @@ def fret_song(notes: list[Note], capo: int, tuning_shift: int = 0,
             best, arg = INF, 0
             for pi, (_, p_combo) in enumerate(p_cands):
                 t = prev_cost[pi]
-                if pos is not None:
+                if pos is not None and prev_hand[pi] is not None:
                     t += WEIGHTS["move"] * abs(pos - prev_hand[pi])
                 # cutting off a note that is still ringing
                 ringing = {s: f for s, f, n in p_combo if n.end > ev[0].start + 0.05}
@@ -267,7 +292,10 @@ def fret_song(notes: list[Note], capo: int, tuning_shift: int = 0,
                     best, arg = t, pi
             costs.append(best + c_cost)
             ptrs.append(arg)
-            hands.append(prev_hand[arg] if pos is None else pos)
+            if pos is not None:
+                hands.append(pos)
+            else:  # None: the hand is free to be anywhere by the next note
+                hands.append(None if open_rules else prev_hand[arg])
         prev_cost, prev_hand, prev_layer = costs, hands, (ev, cands)
         back.append(ptrs)
 
@@ -353,7 +381,13 @@ def best_fretting(notes: list[Note], max_capo: int = 7,
                 results[(tuning, shift, capo)] = score
                 if best is None or score < best[0]:
                     best = (score, f)
-    return best[1], results
+    f = best[1]
+    # The tuning is chosen with the same rules for every tuning (above, and
+    # checked by the test suite); only then is an open-tuning tab redone
+    # with the open-tuning rules, so they can't tip the choice itself.
+    if f.tuning != "standard":
+        f = fret_song(notes, f.capo, f.tuning_shift, style, f.tuning, open_rules=True)
+    return f, results
 
 
 def mark_legato(tab: list[TabNote], attacks: np.ndarray, max_gap: float = 0.08,
