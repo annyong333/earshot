@@ -285,7 +285,8 @@ def song_guide(wav: Path, song_dir: Path, title: str, notes: list[Note], chords:
     k = detect_key(notes)
     beats, first = grid
     analysis = analyze(chords, placed, beats, first, per_bar, k.tonic.pitchClass, k.mode,
-                       song_dir / "vocals.wav", song_dir / "instrumental.wav")
+                       song_dir / "vocals.wav", song_dir / "instrumental.wav",
+                       notes=notes, bass_wav=song_dir / "bass.wav")
     (song_dir / "guide_analysis.json").write_text(json.dumps(analysis, indent=1))
     text = write_explanation(analysis, title)
     if text:

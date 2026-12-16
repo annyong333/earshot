@@ -17,9 +17,13 @@ QUALITIES = {          # suffix: intervals above the root
     "m7": (0, 3, 7, 10),
     "sus2": (0, 2, 7),
     "sus4": (0, 5, 7),
+    # augmented (C-E-G#): a passing chord, e.g. the bass stepping C# -> C under
+    # a C# minor chord on the way to F# minor (Alligator Song), which otherwise
+    # read as C major though no G is played
+    "aug": (0, 4, 8),
 }
 # simple triads are far more common, so the fancier ones must clearly fit better
-PRIOR = {"": 0.06, "m": 0.06, "7": 0.0, "maj7": 0.0, "m7": 0.0, "sus2": -0.05, "sus4": -0.05}
+PRIOR = {"": 0.06, "m": 0.06, "7": 0.0, "maj7": 0.0, "m7": 0.0, "sus2": -0.05, "sus4": -0.05, "aug": 0.0}
 # Chords with another note in the bass ("slash chords", e.g. D/F#): the bass
 # can be the chord's third or fifth, or a major chord can sit a step below
 # its bass (F/G, a common way to lead into G). Each costs a little extra, so a
@@ -150,6 +154,14 @@ def detect_chords(notes: list[Note], beats: np.ndarray, bass_wav: Path | None = 
         for j, (root, q, sb, cost, t) in enumerate(temps):
             # "sus" means the third is left out; if it is played, it is not sus
             if q.startswith("sus") and (present[(root + 3) % 12] or present[(root + 4) % 12]):
+                continue
+            # augmented needs its root and third: B and G alone is G/B, not B+. The
+            # root may come from the bass track (Alligator Song: the bass guitar
+            # plays C under the piano's E and G#)
+            # (the raised fifth is often struck once and left ringing, so it
+            # needn't be played on every beat)
+            if q == "aug" and not (present[(root + 4) % 12] and (
+                    present[root] or bass_top[i] == root or stem_top[i] == root)):
                 continue
             # a slash chord needs that bass note to be plainly the loudest low note
             if sb is not None and not (bass_top[i] == sb or (stem_top[i] == sb)):
