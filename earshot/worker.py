@@ -157,6 +157,8 @@ def make(song: dict) -> None:
         for name in FILES[kind] + extras:
             path = folder / name
             if not path.exists():
+                if name in extras:
+                    continue   # e.g. no practice recording when no main progression was found
                 raise RuntimeError(f"{name} wasn't made")
             if any(f["name"] == name for f in files):
                 continue   # song.mp3 can belong to both lessons

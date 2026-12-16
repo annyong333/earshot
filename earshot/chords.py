@@ -99,7 +99,10 @@ def bass_stem_chroma(bass_wav: Path, edges: np.ndarray) -> np.ndarray:
     hop = 512
     cqt = np.abs(librosa.cqt(y, sr=sr, fmin=librosa.note_to_hz("E1"), n_bins=36,
                              bins_per_octave=12, hop_length=hop))
-    frames = librosa.time_to_frames(edges, sr=sr, hop_length=hop)
+    # a beat can sit a hair before 0 s (exile's first beat was at -0.004 s,
+    # after lining the beats up with the piano) or past the end of the track:
+    # an empty slice there made NaNs that turned the whole song into one chord
+    frames = np.clip(librosa.time_to_frames(edges, sr=sr, hop_length=hop), 0, cqt.shape[1] - 1)
     rms = librosa.feature.rms(y=y, hop_length=hop)[0]
     out = np.zeros((len(edges) - 1, 12))
     level = np.zeros(len(edges) - 1)
@@ -113,13 +116,14 @@ def bass_stem_chroma(bass_wav: Path, edges: np.ndarray) -> np.ndarray:
     # often has none), rising to 1 once it plays near its usual loudness.
     db = 20 * np.log10(level / (np.percentile(level, 90) + 1e-12) + 1e-12)
     presence = np.clip((db + 30) / 15, 0, 1)
-    return out * presence[:, None]
+    return np.nan_to_num(out * presence[:, None])
 
 
 def detect_chords(notes: list[Note], beats: np.ndarray, bass_wav: Path | None = None,
                   change_penalty: float = 0.12, bass_weight: float = 1.5,
                   low_note_weight: float = 0.25, slash_needs_full_chord: bool = True,
-                  wrong_bass_cost: float = 0.0) -> list[Chord]:
+                  wrong_bass_cost: float = 0.0, off_grid: float = 3.0,
+                  lone_note: bool = True) -> list[Chord]:
     edges = np.append(beats, beats[-1] + np.median(np.diff(beats)))
     chroma, bass = beat_chroma(notes, edges)
     stem_bass = bass_stem_chroma(bass_wav, edges) if bass_wav else None
@@ -163,21 +167,32 @@ def detect_chords(notes: list[Note], beats: np.ndarray, bass_wav: Path | None = 
                 score[i, j] -= wrong_bass_cost
             if stem_bass is not None:
                 score[i, j] += bass_weight * (stem_bass[i, low] - stem_bass[i].mean())
+        if lone_note and present.sum() == 1:
+            # One note (or its octaves) says little about the chord. A lone bass
+            # note is as often the fifth of the chord around it as its root
+            # (exile: B-flat alone on beat 1 of every E-flat minor bar was read
+            # as a B-flat chord). Chords with it as their fifth score as well as
+            # the best chord with it as root, and the neighbouring beats decide.
+            pc = int(present.argmax())
+            as_root = [j for j, t in enumerate(temps) if t[0] == pc and t[2] is None and score[i, j] > -1]
+            if as_root:
+                best = score[i, as_root].max()
+                for j, (root, q, sb, _, _) in enumerate(temps):
+                    if sb is None and 7 in QUALITIES[q] and (root + 7) % 12 == pc and score[i, j] > -1:
+                        score[i, j] = max(score[i, j], best)
 
-    # Viterbi: reward fit, charge a small fee for each chord change
-    total = score[0].copy()
-    back = np.zeros((n, k), dtype=int)
-    for i in range(1, n):
-        best_prev = total.argmax()
-        stay = total
-        switch = total[best_prev] - change_penalty
-        take_switch = switch > stay
-        back[i] = np.where(take_switch, best_prev, np.arange(k))
-        total = np.maximum(stay, switch) + score[i]
-    path = [int(total.argmax())]
-    for i in range(n - 1, 0, -1):
-        path.append(int(back[i, path[-1]]))
-    path.reverse()
+    # Songs change chord on a steady rhythm (every bar, or every half bar),
+    # but reading beat by beat, a lone bass note or a melody note can look
+    # like a chord of its own (exile: a B-flat on beat 1 of every E-flat minor
+    # bar read as "B-flat", an A-flat in the tune as "sus4"). So: a first
+    # reading finds where changes usually fall, and a second one charges
+    # `off_grid` times more for a change anywhere else.
+    path = _best_path(score, np.full(n, change_penalty))
+    grid = _change_grid(path)
+    if grid is not None and off_grid != 1:
+        period, phase = grid
+        on = (np.arange(n) - phase) % period == 0
+        path = _best_path(score, np.where(on, change_penalty, change_penalty * off_grid))
 
     chords: list[Chord] = []
     for i, j in enumerate(path):
@@ -190,6 +205,38 @@ def detect_chords(notes: list[Note], beats: np.ndarray, bass_wav: Path | None = 
         else:
             chords.append(here)
     return chords
+
+
+def _best_path(score: np.ndarray, penalty: np.ndarray) -> list[int]:
+    """Viterbi: the chord for each beat that best fits the notes, with
+    `penalty[i]` charged for changing chord at beat i."""
+    n, k = score.shape
+    total = score[0].copy()
+    back = np.zeros((n, k), dtype=int)
+    for i in range(1, n):
+        best_prev = total.argmax()
+        switch = total[best_prev] - penalty[i]
+        back[i] = np.where(switch > total, best_prev, np.arange(k))
+        total = np.maximum(total, switch) + score[i]
+    path = [int(total.argmax())]
+    for i in range(n - 1, 0, -1):
+        path.append(int(back[i, path[-1]]))
+    path.reverse()
+    return path
+
+
+def _change_grid(path: list[int], share: float = 0.6) -> tuple[int, int] | None:
+    """(period, phase) in beats of the song's chord rhythm: the longest period
+    (4, 3, then 2 beats) at which at least `share` of the chord changes fall
+    on the same beat of the cycle; None when changes follow no steady rhythm."""
+    changes = np.array([i for i in range(1, len(path)) if path[i] != path[i - 1]])
+    if len(changes) < 8:
+        return None
+    for period in (4, 3, 2):
+        counts = np.bincount(changes % period, minlength=period)
+        if counts.max() >= share * len(changes):
+            return period, int(counts.argmax())
+    return None
 
 
 def tidy_chords(chords: list[Chord], beat: float) -> list[Chord]:
