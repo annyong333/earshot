@@ -21,6 +21,28 @@ import numpy as np
 from earshot.piano import Note
 
 STANDARD = [40, 45, 50, 55, 59, 64]  # open strings, low E (6th) to high E (1st)
+# Tunings Earshot can recognise: open-string pitches from the 6th (lowest)
+# string to the 1st. An "open" tuning sounds a chord with no fingers down;
+# some songwriters (Mark Kozelek, Joni Mitchell, Nick Drake...) use them.
+# Open G, open D and DADGAD were tried too, but they share most strings with
+# standard tuning, so how easy the fingering is cannot tell them apart from
+# it (Stairway to Heaven "fitted" open G better). Open C differs on five
+# strings and separates cleanly: Carissa (Sun Kil Moon) fits it clearly,
+# every other test song clearly does not.
+TUNINGS = {
+    "standard": [40, 45, 50, 55, 59, 64],   # E A D G B E
+    "open C":   [36, 43, 48, 52, 55, 60],   # C G C E G C
+}
+# Extra cost per note for an open tuning, on top of any tuning-down cost.
+# Halfway between Carissa's advantage (0.062) and the closest wrong song's
+# (Naraka, -0.067), measured with tuning-down costs included.
+OPEN_TUNING_PENALTY = 0.03
+NOTE_NAMES = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"]
+
+
+def string_letters(tuning: str, shift: int = 0) -> list[str]:
+    """The note each open string sounds, 6th (lowest) string first."""
+    return [NOTE_NAMES[(p + shift) % 12] for p in TUNINGS[tuning]]
 MAX_FRET = 17
 MAX_SPAN = 4        # frets between lowest and highest fretted note in a chord
 CHORD_GAP = 0.035   # notes starting this close together form one chord
@@ -45,8 +67,9 @@ class TabNote:
 class Fretting:
     notes: list[TabNote]
     capo: int
-    tuning_shift: int   # 0 = standard, -1 = everything a half step down, ...
+    tuning_shift: int   # 0 = as named, -1 = everything a half step down, ...
     cost: float
+    tuning: str = "standard"   # a key of TUNINGS
 
 
 def group_events(notes: list[Note]) -> list[list[Note]]:
@@ -196,12 +219,12 @@ def _position(combo) -> float | None:
 
 
 def fret_song(notes: list[Note], capo: int, tuning_shift: int = 0,
-              style: str = "auto") -> Fretting:
+              style: str = "auto", tuning: str = "standard") -> Fretting:
     """Choose a string and fret for every note.
 
     style: "auto" decides passage by passage between open-position and lead
     playing; "open" or "lead" uses one style for the whole song."""
-    open_strings = [o + tuning_shift + capo for o in STANDARD]
+    open_strings = [o + tuning_shift + capo for o in TUNINGS[tuning]]
     events = group_events(notes)
     layers = [(ev, candidates(ev, open_strings)) for ev in events]
     leads = lead_amounts(events, style)
@@ -262,7 +285,7 @@ def fret_song(notes: list[Note], capo: int, tuning_shift: int = 0,
             tab.append(TabNote(n.start, n.end, n.pitch, 6 - s, f, 0, n.velocity,
                                n.bend if f else 0.0, n.vibrato and f > 0))
     assign_fingers(tab)
-    return Fretting(tab, capo, tuning_shift, total)
+    return Fretting(tab, capo, tuning_shift, total, tuning)
 
 
 def assign_fingers(tab: list[TabNote], window: float = 1.0) -> None:
@@ -309,8 +332,9 @@ TUNING_PENALTY = {0: 0.0, -1: 0.02, -2: 0.06}   # per note
 
 def best_fretting(notes: list[Note], max_capo: int = 7,
                   capo_penalty: float = 0.02, style: str = "auto") -> tuple[Fretting, dict[tuple[int, int], float]]:
-    """Try every tuning (standard, half step down, whole step down) and every
-    capo position, and keep the combination that is easiest to play.
+    """Try every tuning (standard or open C; as is, a half step down or a
+    whole step down) and every capo position, and keep the combination that
+    is easiest to play.
 
     The penalties are per note, per capo fret or tuning step, so a capo or a
     lower tuning has to genuinely help (e.g. turn awkward barre chords into
@@ -318,13 +342,17 @@ def best_fretting(notes: list[Note], max_capo: int = 7,
     """
     results = {}
     best = None
-    for shift, tune_cost in TUNING_PENALTY.items():
-        for capo in range(max_capo + 1):
-            f = fret_song(notes, capo, shift, style)
-            score = f.cost + (capo_penalty * capo + tune_cost) * len(notes)
-            results[(shift, capo)] = score
-            if best is None or score < best[0]:
-                best = (score, f)
+    for tuning in TUNINGS:
+        extra = 0.0 if tuning == "standard" else OPEN_TUNING_PENALTY
+        # an open tuning is chosen so the open strings fit the song: no capo
+        capos = range(max_capo + 1) if tuning == "standard" else [0]
+        for shift, tune_cost in TUNING_PENALTY.items():
+            for capo in capos:
+                f = fret_song(notes, capo, shift, style, tuning)
+                score = f.cost + (capo_penalty * capo + tune_cost + extra) * len(notes)
+                results[(tuning, shift, capo)] = score
+                if best is None or score < best[0]:
+                    best = (score, f)
     return best[1], results
 
 

@@ -119,13 +119,14 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "",
     fretting, capo_scores = best_fretting(notes, style=style)
     mark_legato(fretting.notes, pick_attacks(stem))
     top = sorted(capo_scores.items(), key=lambda kv: kv[1])[:3]
-    print(f"Tuning shift {fretting.tuning_shift}, capo {fretting.capo} (best: "
-          + ", ".join(f"tuning {s:+d} capo {c} = {v:.0f}" for (s, c), v in top) + ")")
+    print(f"Tuning {fretting.tuning} {fretting.tuning_shift:+d}, capo {fretting.capo} (best: "
+          + ", ".join(f"{t} {s:+d} capo {c} = {v:.0f}" for (t, s, c), v in top) + ")")
     beats, downbeats = _beats(wav, song_dir)
     chords = tidy_chords(detect_chords(notes, beats, song_dir / "bass.wav"),
                          float(np.median(np.diff(beats))))
-    print(f"Used standard chord-shape fingers for "
-          f"{apply_shape_fingers(fretting.notes, chords, fretting.capo + fretting.tuning_shift)} notes")
+    if fretting.tuning == "standard":   # the usual chord shapes only exist in standard tuning
+        print(f"Used standard chord-shape fingers for "
+              f"{apply_shape_fingers(fretting.notes, chords, fretting.capo + fretting.tuning_shift)} notes")
 
     import pretty_midi
     pm = pretty_midi.PrettyMIDI()
