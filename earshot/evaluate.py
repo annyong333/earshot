@@ -105,10 +105,8 @@ def evaluate_song(key: dict) -> dict | None:
 def check_guitar_tunings() -> list[str]:
     """Run the guitar lesson's tuning-and-capo choice on each song in
     tests/guitar_tunings.json (notes already on this PC) and list mismatches."""
-    from earshot.cleanup import merge_false_repeats
     from earshot.fretting import best_fretting
-    from earshot.guitar import join_bends, keep_plucked_notes
-    from earshot.piano import Note
+    from earshot.pipeline import guitar_notes
 
     wrong = []
     for song in json.loads((REPO / "tests" / "guitar_tunings.json").read_text(encoding="utf-8"))["songs"]:
@@ -116,11 +114,8 @@ def check_guitar_tunings() -> list[str]:
         if not (folder / "guitar_notes.json").exists():
             print(f"  {song['title']}: skipped (not on this PC)")
             continue
-        notes = [Note(**n) for n in json.loads((folder / "guitar_notes.json").read_text())["notes"]]
         with contextlib.redirect_stdout(io.StringIO()):
-            stem = folder / "guitar.wav"
-            notes = merge_false_repeats(keep_plucked_notes(join_bends(notes), stem), stem)
-            f, _ = best_fretting(notes)
+            f, _ = best_fretting(guitar_notes(folder / "guitar.wav", folder))
         got = (f.tuning, f.tuning_shift, f.capo)
         want = (song["tuning"], song["shift"], song["capo"])
         ok = got == want
