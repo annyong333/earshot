@@ -1,0 +1,21 @@
+{
+ "exile": {
+  "intro and verse": 0.9166666666666666,
+  "chorus": 0.9375,
+  "bridge": 1.0,
+  "whole song": 0.9516129032258065
+ },
+ "grapefruit_moon": {
+  "A": 1.0,
+  "whole song": 1.0
+ },
+ "passenger_seat": {
+  "A (intro)": 0.8125,
+  "A (verse 1)": 0.8125,
+  "A (verse 2)": 0.8125,
+  "B": 0.9285714285714286,
+  "C": 0.5882352941176471,
+  "A (ending)": 1.0,
+  "whole song": 0.7976190476190477
+ }
+}

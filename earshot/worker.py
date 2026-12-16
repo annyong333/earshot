@@ -146,9 +146,14 @@ def make(song: dict) -> None:
     update(song, status="working", step="Looking up the song", startedAt=int(time.time() * 1000))
     title, artist = describe(song["url"])
     update(song, title=title, artist=artist)
+    warnings = []
     for kind in song["parts"]:
         update(song, step=f"Making the {kind} lesson")
+        checks = WORK / song["videoId"] / f"{kind}_checks.json"
+        checks.unlink(missing_ok=True)
         run_pipeline(kind, song)
+        if checks.exists():   # Earshot's own checks (earshot/checks.py) found something off
+            warnings += [f"{kind.capitalize()}: {w}" for w in json.loads(checks.read_text())]
     update(song, step="Sending it to your phone")
     folder = WORK / song["videoId"]
     files = []
@@ -165,7 +170,7 @@ def make(song: dict) -> None:
             pathname = f"songs/{song['id']}/{name}"
             upload(path, pathname)
             files.append({"name": name, "pathname": pathname, "size": path.stat().st_size})
-    update(song, status="done", step="Ready", files=files, doneAt=int(time.time() * 1000))
+    update(song, status="done", step="Ready", files=files, warnings=warnings, doneAt=int(time.time() * 1000))
 
 
 # ---------- notifications ----------

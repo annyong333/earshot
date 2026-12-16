@@ -1,0 +1,21 @@
+{
+  "video": "gX5mFbZJrac",
+  "title": "Passenger Seat (Death Cab for Cutie)",
+  "source": "Sheet music from the user (Tyler Cottenie's transcription, 3/4 bars), same key as the recording",
+  "transpose": 0,
+  "parts": [
+    {
+      "name": "whole song",
+      "beats_per_chord": 3,
+      "search_seconds": [0, 15],
+      "sections": [
+        {"name": "A (intro)", "chords": "D D D D A A Bm Bm D D D D A A Bm Bm"},
+        {"name": "A (verse 1)", "chords": "D D D D A A Bm Bm D D D D A A Bm Bm"},
+        {"name": "A (verse 2)", "chords": "D D D D A A Bm Bm D D D D A A Bm Bm"},
+        {"name": "B", "chords": "G G G G D D G G G G D D D D"},
+        {"name": "C", "chords": "A G D G A G D G F# Bm D G F# Bm D G G"},
+        {"name": "A (ending)", "chords": "D D D D D"}
+      ]
+    }
+  ]
+}
