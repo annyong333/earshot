@@ -1,0 +1,16 @@
+{
+  "video": "7bpZjkjo3Tw",
+  "title": "Grapefruit Moon (Tom Waits)",
+  "source": "Published piano arrangement, section A only (8 bars, played twice), same key as the recording",
+  "transpose": 0,
+  "parts": [
+    {
+      "name": "section A",
+      "beats_per_chord": 2,
+      "search_seconds": [0, 60],
+      "sections": [
+        {"name": "A", "chords": "Cmaj7 F/G F C F D/F# Dm7/G G7 Cmaj7 F/G F C F D/F# Dm7/G G"}
+      ]
+    }
+  ]
+}

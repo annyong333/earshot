@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
 
 from earshot.audio import media_offset, midi_to_wav_array, side_by_side, to_mp3
-from earshot.cleanup import drop_faint_notes, keep_real_attacks, merge_false_repeats, playback_velocity
+from earshot.cleanup import (drop_faint_notes, drop_overtones, keep_real_attacks, merge_false_repeats,
+                             playback_velocity)
 from earshot.beats import lock_to_attacks, steady_beats, track_beats
 from earshot.chords import detect_chords, tidy_chords
 from earshot.download import fetch_audio, fetch_video
@@ -169,24 +170,37 @@ def notes_from_transkun(midi: Path) -> list[Note]:
                    for n in found), key=lambda n: n.start)
 
 
-def piano_score(source: str, title: str | None = None) -> Path:
-    """`source` is a YouTube link, a yt-dlp search, or a local audio file."""
-    wav = Path(source) if Path(source).exists() else None
-    if wav is None:
-        wav = fetch_audio(source, WORK)
-    song_dir = WORK / wav.stem
-    title = title or wav.stem
+@dataclass
+class PianoSteps:
+    """What the piano lesson is built from (also what the test suite checks)."""
+    stem: Path                 # the track the notes come from
+    note: str | None           # a remark for the lesson page, if any
+    notes: list[Note]
+    pedals: list
+    beats: np.ndarray          # one time per beat, lined up with the piano
+    chords: list
 
+
+def piano_steps(wav: Path, song_dir: Path, online: bool = True) -> PianoSteps:
+    """Notes, beats and chords for the piano lesson. `online=False` uses only
+    what's already on this PC (no MVSEP upload), for the test suite."""
     if not (song_dir / "piano.wav").exists():
         separate(wav, song_dir)   # still needed: bass (chords), and the fallback
     # MVSEP's piano model is far cleaner than Demucs's (see earshot/mvsep.py);
     # Demucs's piano track (plus "other" when it's thin) is the fallback.
-    stem, note = mvsep_piano_track(wav, song_dir), None
+    if online:
+        stem, note = mvsep_piano_track(wav, song_dir), None
+    else:
+        cached = song_dir / "piano_mvsep.wav"
+        stem, note = (cached if cached.exists() else None), None
     if stem is None or _sounding_share(stem) < 0.3:
         stem, note = _stem_for(song_dir, "piano")
 
     # Notes: MVSEP's Transkun when it's on MVSEP's piano track, else Earshot's own detector
-    tk = transkun_midi(stem, song_dir) if stem.name == "piano_mvsep.wav" else None
+    tk = None
+    if stem.name == "piano_mvsep.wav":
+        cached = song_dir / "piano_transkun.mid"
+        tk = transkun_midi(stem, song_dir) if online else (cached if cached.exists() else None)
     if tk is not None:
         notes, raw_midi = notes_from_transkun(tk), tk
         print(f"Transkun heard {len(notes)} notes")
@@ -198,8 +212,8 @@ def piano_score(source: str, title: str | None = None) -> Path:
         else:
             notes, _ = transcribe_piano(stem, raw_midi)
             notes_file.write_text(json.dumps([asdict(n) for n in notes]))
-    pedals = pedals_from_midi(raw_midi)
-    notes = drop_faint_notes(keep_real_attacks(notes, stem), stem)
+    pedals = pedals_from_midi(raw_midi) if raw_midi.exists() else []
+    notes = drop_overtones(drop_faint_notes(keep_real_attacks(notes, stem), stem), stem)
     notes = merge_false_repeats(notes, stem)
 
     beats_file = song_dir / "beats.json"
@@ -217,6 +231,26 @@ def piano_score(source: str, title: str | None = None) -> Path:
     bass = song_dir / "bass.wav"
     chords = tidy_chords(detect_chords(notes, beats, bass if bass.exists() else None),
                          float(np.median(np.diff(beats))))
+    return PianoSteps(stem, note, notes, pedals, beats, chords)
+
+
+def piano_score(source: str, title: str | None = None) -> Path:
+    """`source` is a YouTube link, a yt-dlp search, or a local audio file."""
+    wav = Path(source) if Path(source).exists() else None
+    if wav is None:
+        wav = fetch_audio(source, WORK)
+    song_dir = WORK / wav.stem
+    title = title or wav.stem
+
+    steps = piano_steps(wav, song_dir)
+    stem, note, notes, pedals, beats, chords = (steps.stem, steps.note, steps.notes,
+                                                steps.pedals, steps.beats, steps.chords)
+    import soundfile as sf
+    from earshot.checks import check_piano
+    problems = check_piano(notes, beats, chords, sf.info(str(wav)).duration)
+    (song_dir / "piano_checks.json").write_text(json.dumps(problems))   # the worker shows these
+    for p in problems:
+        print(f"CHECK: {p}")
     score, placed, grid = build_score(notes, beats, title, pedals, chords=chords)
     xml = Path(score.write("musicxml", fp=str(song_dir / "piano.musicxml")))
     # MIDI and MP3 play the written notes, but timed to the real performance's
@@ -252,7 +286,8 @@ def song_guide(wav: Path, song_dir: Path, title: str, notes: list[Note], chords:
     k = detect_key(notes)
     beats, first = grid
     analysis = analyze(chords, placed, beats, first, per_bar, k.tonic.pitchClass, k.mode,
-                       song_dir / "vocals.wav", song_dir / "instrumental.wav")
+                       song_dir / "vocals.wav", song_dir / "instrumental.wav",
+                       notes=notes, bass_wav=song_dir / "bass.wav")
     (song_dir / "guide_analysis.json").write_text(json.dumps(analysis, indent=1))
     text = write_explanation(analysis, title)
     if text:

@@ -1,0 +1,25 @@
+{
+  "video": "osdoLjUNFnA",
+  "title": "exile (Taylor Swift ft. Bon Iver)",
+  "source": "Easy-piano book from the user, pages 43-47. The book is in G major; the recording is a half step lower (F# major), so transpose is -1. Book chords E5/G5/C5/D5 are written here as Em/G/C/D.",
+  "transpose": -1,
+  "parts": [
+    {
+      "name": "intro, verse and chorus (book bars 1-20)",
+      "beats_per_chord": 2,
+      "search_seconds": [0, 5],
+      "sections": [
+        {"name": "intro and verse", "chords": "G G Em Em G G Em Em G G Em Em G G Em Em G G Em Em G G Em Em"},
+        {"name": "chorus", "chords": "C D Em D C D Em D C D Em G C D Em Em"}
+      ]
+    },
+    {
+      "name": "bridge (book bars 27-37)",
+      "beats_per_chord": 2,
+      "search_seconds": [125, 140],
+      "sections": [
+        {"name": "bridge", "chords": "Em Em D D C C G G Em Em D D C C G G Em Em D D C C"}
+      ]
+    }
+  ]
+}

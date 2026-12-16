@@ -53,7 +53,7 @@ def roman(c: Chord, tonic: int) -> str:
     num = NUMERALS[(c.root - tonic) % 12]
     if c.quality in MINORISH:
         num = num.lower()
-    extra = {"7": "7", "maj7": "maj7", "m7": "7", "sus2": "sus2", "sus4": "sus4"}.get(c.quality, "")
+    extra = {"7": "7", "maj7": "maj7", "m7": "7", "sus2": "sus2", "sus4": "sus4", "aug": "+"}.get(c.quality, "")
     return num + extra
 
 
@@ -507,8 +507,10 @@ def progression_steps(bars: list[Bar], pattern: tuple, beats_per_bar: int) -> li
 
 
 def analyze(chords: list[Chord], placed: list, beats: np.ndarray, first: int, per_bar: int,
-            tonic: int, mode: str, vocals_wav: Path, music_wav: Path) -> dict:
-    """`placed`: the lesson's written notes; `music_wav`: the song without vocals."""
+            tonic: int, mode: str, vocals_wav: Path, music_wav: Path,
+            notes: list | None = None, bass_wav: Path | None = None) -> dict:
+    """`placed`: the lesson's written notes; `music_wav`: the song without vocals;
+    `notes` (in seconds) and `bass_wav` give the bass note under each chord."""
     from earshot.notation import split_hands
 
     spell_for_key(tonic, mode)
@@ -553,15 +555,44 @@ def analyze(chords: list[Chord], placed: list, beats: np.ndarray, first: int, pe
         "voicings": voicings([c for c, _ in steps]),
         "bars": [{"bar": b.number, "start": round(b.start, 2),
                   "chords": [[pos, chord_label(c), roman(c, tonic)] for pos, c in b.chords]} for b in bars],
-        "timeline": chord_timeline(chords, tonic),
+        "timeline": chord_timeline(chords, tonic, notes, bass_wav),
         "beat_times": [round(float(b), 3) for b in beats],
     }
 
 
-def chord_timeline(chords: list[Chord], tonic: int) -> list[dict]:
-    """Every chord change in the song, in order, with where the hands go, for
-    the play-along. The fancier right hand moves to the nearest shape of each
-    next chord, as in the practice progression."""
+def bass_notes(spans: list[Chord], notes: list | None, bass_wav: Path | None) -> list[dict | None]:
+    """The bass note heard under each chord: from the bass track when a bass
+    instrument is playing then, otherwise the piano's lowest note (most songs
+    Earshot sees have no bass guitar). {"note": "C", "from": "bass"|"piano"}."""
+    out: list[dict | None] = [None] * len(spans)
+    if bass_wav is not None and Path(bass_wav).exists() and spans:
+        from earshot.chords import bass_stem_chroma
+        edges = np.array([c.start for c in spans] + [spans[-1].end])
+        heard = bass_stem_chroma(Path(bass_wav), edges)   # 0 where the bass is silent
+        for i, row in enumerate(heard):
+            if row.max() >= 0.5:
+                out[i] = {"note": NOTE_NAMES[int(row.argmax())], "from": "bass"}
+    for i, c in enumerate(spans):
+        if out[i] is not None or not notes:
+            continue
+        low = [n for n in notes if n.pitch < 60 and n.start < c.end - 0.05 and n.end > c.start + 0.05]
+        if low:
+            # the lowest note, counting how long it sounds within the chord
+            weight: dict[int, float] = {}
+            for n in low:
+                weight[n.pitch] = weight.get(n.pitch, 0) + min(n.end, c.end) - max(n.start, c.start)
+            floor = min(weight)
+            pick = min((p for p, w in weight.items() if p <= floor + 4 and w >= 0.3 * max(weight.values())),
+                       default=floor)
+            out[i] = {"note": NOTE_NAMES[pick % 12], "from": "piano"}
+    return out
+
+
+def chord_timeline(chords: list[Chord], tonic: int, notes: list | None = None,
+                   bass_wav: Path | None = None) -> list[dict]:
+    """Every chord change in the song, in order, with where the hands go and
+    the bass note heard, for the play-along. The fancier right hand moves to
+    the nearest shape of each next chord, as in the practice progression."""
     merged: list[Chord] = []
     for c in sorted(chords, key=lambda c: c.start):
         if merged and chord_label(merged[-1]) == chord_label(c) and c.start - merged[-1].end < 0.5:
@@ -569,8 +600,8 @@ def chord_timeline(chords: list[Chord], tonic: int) -> list[dict]:
         else:
             merged.append(Chord(c.start, c.end, c.root, c.quality, c.bass))
     return [{"start": round(c.start, 2), "end": round(c.end, 2), "chord": chord_label(c),
-             "numeral": roman(c, tonic), "simple": v["simple"], "fancier": v["fancier"]}
-            for c, v in zip(merged, voicings(merged))]
+             "numeral": roman(c, tonic), "simple": v["simple"], "fancier": v["fancier"], "bass": b}
+            for c, v, b in zip(merged, voicings(merged), bass_notes(merged, notes, bass_wav))]
 
 
 def _chord_from_simple(name: str) -> Chord:
@@ -990,16 +1021,19 @@ GUIDE_PAGE = r"""<!doctype html>
   .btn[aria-pressed=true], .btn.go { background: var(--accent); color: #fff; border-color: var(--accent); }
   .pa-now { display: flex; align-items: baseline; gap: 12px; margin: 10px 0 4px; min-height: 58px; }
   .pa-name { font-size: 48px; font-weight: 700; line-height: 1.1; }
+  .pa-bass { font-size: 15px; color: var(--lh); font-weight: 600; }
+  .pa-bassrow { position: absolute; bottom: 0; height: 16px; font-size: 11px; color: var(--lh); padding-left: 6px;
+                white-space: nowrap; overflow: hidden; }
   .pa-sec { margin-left: auto; font-size: 14px; color: #fff; border-radius: 999px; padding: 2px 10px; }
   #paKeys svg { width: 100%; height: auto; max-height: 34vh; display: block; }
   .pa-next { display: flex; align-items: baseline; gap: 8px; margin-top: 10px; }
   .pa-next b { font-size: 22px; }
   .pa-bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 6px; }
   .pa-bar i { display: block; height: 100%; width: 0; background: var(--rh); }
-  .pa-strip { position: relative; height: 64px; overflow: hidden; margin: 14px 0 10px; border-radius: 10px;
+  .pa-strip { position: relative; height: 76px; overflow: hidden; margin: 14px 0 10px; border-radius: 10px;
               background: #f4f4f5; cursor: pointer; touch-action: pan-y; }
   #paTrack { position: absolute; top: 0; bottom: 0; left: 0; will-change: transform; }
-  .pa-chord { position: absolute; top: 22px; bottom: 6px; border-left: 2px solid #fff; background: #e4e4e7;
+  .pa-chord { position: absolute; top: 22px; bottom: 18px; border-left: 2px solid #fff; background: #e4e4e7;
               font-size: 15px; font-weight: 600; padding: 6px 6px; overflow: hidden; white-space: nowrap; }
   .pa-chord.on { background: var(--rh); color: #fff; }
   .pa-label { position: absolute; top: 2px; font-size: 11px; font-weight: 600; white-space: nowrap; padding-left: 4px;
@@ -1023,6 +1057,7 @@ GUIDE_PAGE = r"""<!doctype html>
   <section class="card" id="playCard">
     <div class="pa-top"><h2>Play along</h2><button class="btn" id="paFull" type="button">Full screen</button></div>
     <div class="pa-now"><span class="pa-name" id="paName">–</span><span class="muted" id="paNum"></span>
+      <span class="pa-bass" id="paBass"></span>
       <span class="pa-sec" id="paSec" hidden></span></div>
     <div id="paKeys"></div>
     <div class="legend"><i style="background:var(--lh)"></i>left hand<i style="background:var(--rh)"></i>right hand</div>
@@ -1171,7 +1206,13 @@ for (const sec of A.sections) {
 const blocks = TL.map(c => {
   const b = document.createElement("div"); b.className = "pa-chord";
   b.style.left = `${c.start * PX}px`; b.style.width = `${Math.max(c.end - c.start, 0.1) * PX}px`;
-  b.textContent = c.chord; $("paTrack").append(b); return b;
+  b.textContent = c.chord; $("paTrack").append(b);
+  if (c.bass) {                     // the bass note heard under it
+    const r = document.createElement("div"); r.className = "pa-bassrow";
+    r.style.left = b.style.left; r.style.width = b.style.width; r.textContent = c.bass.note;
+    r.title = c.bass.from === "bass" ? "bass guitar" : "lowest piano note"; $("paTrack").append(r);
+  }
+  return b;
 });
 $("paStrip").onclick = e => {       // tap the strip: jump to that moment
   const r = $("paStrip").getBoundingClientRect();
@@ -1210,6 +1251,8 @@ function tick() {
     blocks.forEach((b, k) => b.classList.toggle("on", k === i));
     $("paName").textContent = cur ? cur.chord : "–";
     $("paNum").textContent = cur ? cur.numeral : "";
+    $("paBass").textContent = cur && cur.bass
+      ? `bass ${cur.bass.note}${cur.bass.from === "piano" ? " (piano)" : ""}` : "";
     const v = cur ? cur[level] : { left: [], right: [] };
     $("paKeys").innerHTML = keyboard(v.left, v.right, PA_LO, PA_HI);
     $("paNext").textContent = nxt ? nxt.chord : "end";

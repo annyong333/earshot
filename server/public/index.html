@@ -33,6 +33,7 @@
   .muted { color: var(--muted); font-size: 14px; }
   .toggle[aria-pressed=false] { background: none; }
   .error { color: var(--bad); font-size: 14px; margin-top: 8px; }
+  .warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); border-radius: 8px; padding: 6px 10px; font-size: 14px; margin: 6px 0; }
 
   .section { display: flex; justify-content: space-between; align-items: baseline;
              margin: 28px 4px 8px; }
@@ -278,10 +279,13 @@
       let status, ready = [];
       if (s.status === "done") {
         ready = lessonsOf(s);
-        status = el("div", { class: "actions" }, ready.map((p) =>
+        // Earshot's own checks found something that looks wrong (earshot/checks.py)
+        const warn = (s.warnings || []).length
+          ? el("div", { class: "warn" }, "⚠ This one may be off. ", s.warnings.join(" ")) : null;
+        status = el("div", {}, warn, el("div", { class: "actions" }, ready.map((p) =>
           el("button", { type: "button", class: p === "guide" ? "" : "primary",
             onclick: (e) => { e.stopPropagation(); openLesson(s.id, p); } },
-            p === "guide" ? "Song guide ›" : `Open ${p} lesson ›`)));
+            p === "guide" ? "Song guide ›" : `Open ${p} lesson ›`))));
       } else if (s.status === "failed") {
         status = el("div", {}, el("div", { class: "error", style: "margin:2px 0 0" }, s.error || "Failed"),
           el("div", { class: "actions" }, el("button", { type: "button", onclick: () => act({ retry: s.id }) }, "Try again")));
