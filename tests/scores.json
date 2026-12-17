@@ -17,5 +17,33 @@
   "C": 0.5882352941176471,
   "A (ending)": 1.0,
   "whole song": 0.7976190476190477
+ },
+ "guitar: Sun Kil Moon - Carissa": {
+  "notes right": 0.4500637484062898,
+  "tab notes found": 0.7897091722595079
+ },
+ "guitar: Sun Kil Moon - Young Love": {
+  "notes right": 0.679399727148704,
+  "tab notes found": 0.7789363920750783
+ },
+ "guitar: Tracy Chapman - Fast Car": {
+  "notes right": 0.737546468401487,
+  "tab notes found": 0.8205128205128205
+ },
+ "guitar: The Beatles - Blackbird": {
+  "notes right": 0.5944700460829493,
+  "tab notes found": 0.6972972972972973
+ },
+ "guitar: Led Zeppelin - Stairway to Heaven": {
+  "notes right": 0.5916911456147713,
+  "tab notes found": 0.6682464454976303
+ },
+ "guitar: Metallica - Nothing Else Matters": {
+  "notes right": 0.5286656519533232,
+  "tab notes found": 0.7146776406035665
+ },
+ "guitar: Kansas - Dust in the Wind": {
+  "notes right": 0.6796116504854369,
+  "tab notes found": 0.7452471482889734
  }
 }
