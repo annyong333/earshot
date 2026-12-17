@@ -107,6 +107,7 @@ def check_guitar_tunings() -> list[str]:
     tests/guitar_tunings.json (notes already on this PC) and list mismatches."""
     from earshot.fretting import best_fretting
     from earshot.pipeline import guitar_notes
+    from earshot.riff import repeat_cleanup
 
     wrong = []
     for song in json.loads((REPO / "tests" / "guitar_tunings.json").read_text(encoding="utf-8"))["songs"]:
@@ -115,7 +116,8 @@ def check_guitar_tunings() -> list[str]:
             print(f"  {song['title']}: skipped (not on this PC)")
             continue
         with contextlib.redirect_stdout(io.StringIO()):
-            f, _ = best_fretting(guitar_notes(folder / "guitar.wav", folder))
+            notes, _ = repeat_cleanup(guitar_notes(folder / "guitar.wav", folder), folder / "guitar.wav")
+            f, _ = best_fretting(notes)
         got = (f.tuning, f.tuning_shift, f.capo)
         want = (song["tuning"], song["shift"], song["capo"])
         ok = got == want

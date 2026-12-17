@@ -16,6 +16,7 @@ from earshot.download import fetch_audio, fetch_video
 from earshot.fretting import best_fretting, mark_legato
 from earshot.guitar import join_bends, keep_plucked_notes, low_notes_from_bass, transcribe_guitar
 from earshot.player import build_player
+from earshot.riff import repeat_cleanup
 from earshot.shapes import apply_shape_fingers
 from earshot.notation import beats_to_time, build_score, write_performance_midi
 from earshot.piano import Note, pedals_from_midi, transcribe_piano
@@ -125,7 +126,11 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "",
     title = title or wav.stem
     stem, _ = _stem_for(song_dir, "guitar")
 
-    notes = guitar_notes(stem, song_dir)
+    notes, riff = repeat_cleanup(guitar_notes(stem, song_dir), stem)
+    if riff:
+        print(f"Repeating pattern of {riff.size} notes every {riff.size * riff.pulse:.2f} s: "
+              f"{riff.cleaned} of {riff.groups} passes cleaned by their look-alikes, "
+              f"{riff.before} -> {riff.after} notes")
 
     fretting, capo_scores = best_fretting(notes, style=style)
     mark_legato(fretting.notes, pick_attacks(stem))
@@ -133,6 +138,8 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "",
     print(f"Tuning {fretting.tuning} {fretting.tuning_shift:+d}, capo {fretting.capo} (best: "
           + ", ".join(f"{t} {s:+d} capo {c} = {v:.0f}" for (t, s, c), v in top) + ")")
     beats, downbeats = _beats(wav, song_dir)
+    if riff:   # one bar per pass of the pattern (each pass is one chord's arpeggio)
+        beats = downbeats = np.array(riff.starts)
     chords = tidy_chords(detect_chords(notes, beats, song_dir / "bass.wav"),
                          float(np.median(np.diff(beats))))
     if fretting.tuning == "standard":   # the usual chord shapes only exist in standard tuning
