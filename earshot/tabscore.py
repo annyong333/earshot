@@ -39,6 +39,7 @@ class TabScore:
     phrases: int      # phrases gone through
     missed: Counter = field(default_factory=Counter)   # tab pitches not heard
     extra: Counter = field(default_factory=Counter)    # heard pitches the tab doesn't have
+    walk: list = field(default_factory=list)   # (heard event, tab event or None) in order
 
 
 _LABEL = re.compile(r"^\s*(?:\[tab\])?\s*(?:[A-Ga-g][b#]?)?\s*\|?")
@@ -140,8 +141,10 @@ def score(notes: list[Note], phrases: list[list[set[int]]]) -> TabScore:
     matched = tab_notes = phrases_used = 0
     missed: Counter = Counter()
     extra: Counter = Counter()
+    walk = []
     prev = -1
     for t, s in enumerate(path):
+        walk.append((got[t], None if s < 0 or s == prev else tab[s]))
         if s < 0 or s == prev:          # extra notes
             extra.update(got[t])
             prev = s
@@ -160,4 +163,4 @@ def score(notes: list[Note], phrases: list[list[set[int]]]) -> TabScore:
         prev = s
     total = sum(len(e) for e in got)
     return TabScore(matched / max(total, 1), matched / max(tab_notes, 1), matched, total,
-                    tab_notes, phrases_used, missed, extra)
+                    tab_notes, phrases_used, missed, extra, walk)
