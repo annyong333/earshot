@@ -14,8 +14,9 @@ from earshot.beats import lock_to_attacks, steady_beats, track_beats
 from earshot.chords import detect_chords, tidy_chords
 from earshot.download import fetch_audio, fetch_video
 from earshot.fretting import best_fretting, mark_legato
-from earshot.guitar import join_bends, keep_plucked_notes, transcribe_guitar
+from earshot.guitar import join_bends, keep_plucked_notes, low_notes_from_bass, transcribe_guitar
 from earshot.player import build_player
+from earshot.riff import repeat_cleanup
 from earshot.shapes import apply_shape_fingers
 from earshot.notation import beats_to_time, build_score, write_performance_midi
 from earshot.piano import Note, pedals_from_midi, transcribe_piano
@@ -98,6 +99,23 @@ def pick_attacks(wav: Path) -> np.ndarray:
                                       units="time", delta=0.1)
 
 
+def guitar_notes(stem: Path, song_dir: Path) -> list[Note]:
+    """The guitar's notes, cleaned up (also what the test suite checks).
+    Detected notes are cached next to the stem, so a rebuild is quick."""
+    def cached(path: Path, make) -> list[Note]:
+        if path.exists():
+            return [Note(**n) for n in json.loads(path.read_text())["notes"]]
+        found = make()
+        path.write_text(json.dumps({"notes": [asdict(n) for n in found]}))
+        return found
+
+    notes = cached(song_dir / f"{stem.stem}_notes.json", lambda: transcribe_guitar(stem))
+    notes = merge_false_repeats(keep_plucked_notes(join_bends(notes), stem), stem)
+    low = cached(song_dir / f"{stem.stem}_low_notes.json",
+                 lambda: low_notes_from_bass(stem, song_dir / "bass.wav", notes))
+    return sorted(notes + low, key=lambda n: (n.start, n.pitch))
+
+
 def guitar_lesson(source: str, title: str | None = None, artist: str = "",
                   style: str = "auto") -> Path:
     """Make the guitar lesson player (guitar.html) plus guitar.mid / guitar.mp3.
@@ -108,24 +126,25 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "",
     title = title or wav.stem
     stem, _ = _stem_for(song_dir, "guitar")
 
-    notes_file = song_dir / f"{stem.stem}_notes.json"
-    if notes_file.exists():
-        notes = [Note(**n) for n in json.loads(notes_file.read_text())["notes"]]
-    else:
-        notes = transcribe_guitar(stem)
-        notes_file.write_text(json.dumps({"notes": [asdict(n) for n in notes]}))
-    notes = merge_false_repeats(keep_plucked_notes(join_bends(notes), stem), stem)
+    notes, riff = repeat_cleanup(guitar_notes(stem, song_dir), stem)
+    if riff:
+        print(f"Repeating pattern of {riff.size} notes every {riff.size * riff.pulse:.2f} s: "
+              f"{riff.cleaned} of {riff.groups} passes cleaned by their look-alikes, "
+              f"{riff.before} -> {riff.after} notes")
 
     fretting, capo_scores = best_fretting(notes, style=style)
     mark_legato(fretting.notes, pick_attacks(stem))
     top = sorted(capo_scores.items(), key=lambda kv: kv[1])[:3]
-    print(f"Tuning shift {fretting.tuning_shift}, capo {fretting.capo} (best: "
-          + ", ".join(f"tuning {s:+d} capo {c} = {v:.0f}" for (s, c), v in top) + ")")
+    print(f"Tuning {fretting.tuning} {fretting.tuning_shift:+d}, capo {fretting.capo} (best: "
+          + ", ".join(f"{t} {s:+d} capo {c} = {v:.0f}" for (t, s, c), v in top) + ")")
     beats, downbeats = _beats(wav, song_dir)
+    if riff:   # one bar per pass of the pattern (each pass is one chord's arpeggio)
+        beats = downbeats = np.array(riff.starts)
     chords = tidy_chords(detect_chords(notes, beats, song_dir / "bass.wav"),
                          float(np.median(np.diff(beats))))
-    print(f"Used standard chord-shape fingers for "
-          f"{apply_shape_fingers(fretting.notes, chords, fretting.capo + fretting.tuning_shift)} notes")
+    if fretting.tuning == "standard":   # the usual chord shapes only exist in standard tuning
+        print(f"Used standard chord-shape fingers for "
+              f"{apply_shape_fingers(fretting.notes, chords, fretting.capo + fretting.tuning_shift)} notes")
 
     import pretty_midi
     pm = pretty_midi.PrettyMIDI()

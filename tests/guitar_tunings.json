@@ -1,0 +1,15 @@
+{
+ "_about": "Guitar songs whose real tuning and capo are known from published tabs. Checked by: python -m earshot.evaluate --guitar",
+ "songs": [
+  {"title": "Sun Kil Moon - Carissa", "videoId": "GBNdOTu2Wn0", "tuning": "open C", "shift": -2, "capo": 0,
+   "source": "Ultimate Guitar tab 1737491: open B flat (Bb F Bb D F Bb)"},
+  {"title": "Sun Kil Moon - Young Love", "videoId": "2G3BvW1ZPcE", "tuning": "DADGAD", "shift": -1, "capo": 0,
+   "source": "BlueGuitar.info tab: Db Ab Db Gb Ab Db"},
+  {"title": "Jimi Hendrix - Little Wing", "videoId": "35luFxHO5E0", "tuning": "standard", "shift": -1, "capo": 0},
+  {"title": "Tracy Chapman - Fast Car", "videoId": "JpscHOoGIqQ", "tuning": "standard", "shift": 0, "capo": 2},
+  {"title": "The Beatles - Blackbird", "videoId": "Man4Xw8Xypo", "tuning": "standard", "shift": 0, "capo": 0},
+  {"title": "Led Zeppelin - Stairway to Heaven", "videoId": "X791IzOwt3Q", "tuning": "standard", "shift": 0, "capo": 0},
+  {"title": "Metallica - Nothing Else Matters", "videoId": "ozXZnwYTMbs", "tuning": "standard", "shift": 0, "capo": 0},
+  {"title": "Kansas - Dust in the Wind", "videoId": "zVokojoF_lY", "tuning": "standard", "shift": 0, "capo": 0}
+ ]
+}

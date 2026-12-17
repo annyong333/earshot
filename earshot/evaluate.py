@@ -7,6 +7,8 @@ the chords, and compares with the last saved scores (tests/scores.json):
 
     python -m earshot.evaluate           score every song, show changes
     python -m earshot.evaluate --save    ...and save these scores as the new baseline
+    python -m earshot.evaluate --guitar  also check the guitar tuning and capo
+                                         Earshot picks (tests/guitar_tunings.json; slow)
 
 A chord counts as right when its root and major/minor match the sheet
 (sevenths, sus and power chords aside), or when it names the same bass note
@@ -100,7 +102,32 @@ def evaluate_song(key: dict) -> dict | None:
     return result
 
 
-def main(save: bool = False) -> int:
+def check_guitar_tunings() -> list[str]:
+    """Run the guitar lesson's tuning-and-capo choice on each song in
+    tests/guitar_tunings.json (notes already on this PC) and list mismatches."""
+    from earshot.fretting import best_fretting
+    from earshot.pipeline import guitar_notes
+    from earshot.riff import repeat_cleanup
+
+    wrong = []
+    for song in json.loads((REPO / "tests" / "guitar_tunings.json").read_text(encoding="utf-8"))["songs"]:
+        folder = WORK / song["videoId"]
+        if not (folder / "guitar_notes.json").exists():
+            print(f"  {song['title']}: skipped (not on this PC)")
+            continue
+        with contextlib.redirect_stdout(io.StringIO()):
+            notes, _ = repeat_cleanup(guitar_notes(folder / "guitar.wav", folder), folder / "guitar.wav")
+            f, _ = best_fretting(notes)
+        got = (f.tuning, f.tuning_shift, f.capo)
+        want = (song["tuning"], song["shift"], song["capo"])
+        ok = got == want
+        print(f"  {song['title']:45s} {'right' if ok else 'WRONG'}: {got[0]} {got[1]:+d}, capo {got[2]}")
+        if not ok:
+            wrong.append(f"{song['title']}: picked {got}, should be {want}")
+    return wrong
+
+
+def main(save: bool = False, guitar: bool = False) -> int:
     old = json.loads(SCORES.read_text()) if SCORES.exists() else {}
     new, worse = {}, []
     for path in sorted(KEYS.glob("*.json")):
@@ -120,6 +147,10 @@ def main(save: bool = False) -> int:
                 worse.append(f"{key['title']}: {name} {before:.0%} -> {share:.0%}")
         for c in checks:
             print(f"  CHECK: {c}")
+    if guitar:
+        print()
+        print("Guitar tuning and capo")
+        worse += check_guitar_tunings()
     print()
     if worse:
         print("WORSE THAN BEFORE:\n  " + "\n  ".join(worse))
@@ -132,4 +163,4 @@ def main(save: bool = False) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(save="--save" in sys.argv))
+    sys.exit(main(save="--save" in sys.argv, guitar="--guitar" in sys.argv))
