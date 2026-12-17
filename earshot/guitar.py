@@ -17,6 +17,7 @@ from earshot.piano import Note
 logging.getLogger().setLevel(logging.ERROR)  # Basic Pitch warns about missing TF
 
 SPARSE_NOTES_PER_SECOND = 3.0
+MIN_HZ = 52  # lowest pitch heard (A♭1): low enough for a low string tuned to D♭ or B♭
 LOW_SPLIT = 55  # G3: notes below this get the gentler low-note pluck test
 
 
@@ -102,7 +103,7 @@ def transcribe_guitar(wav: Path, onset_threshold: float = 0.5,
         return predict(
             str(source), build_icassp_2022_model_path(FilenameSuffix.onnx),
             onset_threshold=onset, frame_threshold=frame,
-            minimum_note_length=60, minimum_frequency=75, maximum_frequency=1400,
+            minimum_note_length=60, minimum_frequency=MIN_HZ, maximum_frequency=1400,
             melodia_trick=True)[2]
 
     events = run(onset_threshold, frame_threshold)

@@ -24,19 +24,25 @@ STANDARD = [40, 45, 50, 55, 59, 64]  # open strings, low E (6th) to high E (1st)
 # Tunings Earshot can recognise: open-string pitches from the 6th (lowest)
 # string to the 1st. An "open" tuning sounds a chord with no fingers down;
 # some songwriters (Mark Kozelek, Joni Mitchell, Nick Drake...) use them.
-# Open G, open D and DADGAD were tried too, but they share most strings with
+# Open G and open D were tried too, but they share most strings with
 # standard tuning, so how easy the fingering is cannot tell them apart from
 # it (Stairway to Heaven "fitted" open G better). Open C differs on five
 # strings and separates cleanly: Carissa (Sun Kil Moon) fits it clearly,
-# every other test song clearly does not.
+# every other test song clearly does not. DADGAD only separated once the
+# note detector could hear its low D string tuned down (Young Love, in
+# DADGAD a half step down, plays it constantly).
 TUNINGS = {
     "standard": [40, 45, 50, 55, 59, 64],   # E A D G B E
     "open C":   [36, 43, 48, 52, 55, 60],   # C G C E G C
+    "DADGAD":   [38, 45, 50, 55, 57, 62],   # D A D G A D
 }
-# Extra cost per note for an open tuning, on top of any tuning-down cost.
-# Halfway between Carissa's advantage (0.062) and the closest wrong song's
-# (Naraka, -0.067), measured with tuning-down costs included.
-OPEN_TUNING_PENALTY = 0.03
+# Extra cost per note for each non-standard tuning, on top of any
+# tuning-down cost, so it has to fit clearly better to be chosen.
+# Open C: halfway between Carissa's advantage (0.062) and the closest wrong
+# song's (Naraka, -0.067). DADGAD shares four strings with standard, so it
+# gets more: Young Love wins by 0.47 with 0.03, Stairway to Heaven (the
+# closest wrong song) loses by only 0.024.
+OPEN_TUNING_PENALTY = {"open C": 0.03, "DADGAD": 0.08}
 NOTE_NAMES = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"]
 
 
@@ -360,7 +366,7 @@ TUNING_PENALTY = {0: 0.0, -1: 0.02, -2: 0.06}   # per note
 
 def best_fretting(notes: list[Note], max_capo: int = 7,
                   capo_penalty: float = 0.02, style: str = "auto") -> tuple[Fretting, dict[tuple[int, int], float]]:
-    """Try every tuning (standard or open C; as is, a half step down or a
+    """Try every tuning (standard, open C or DADGAD; as is, a half step down or a
     whole step down) and every capo position, and keep the combination that
     is easiest to play.
 
@@ -371,7 +377,7 @@ def best_fretting(notes: list[Note], max_capo: int = 7,
     results = {}
     best = None
     for tuning in TUNINGS:
-        extra = 0.0 if tuning == "standard" else OPEN_TUNING_PENALTY
+        extra = OPEN_TUNING_PENALTY.get(tuning, 0.0)
         # an open tuning is chosen so the open strings fit the song: no capo
         capos = range(max_capo + 1) if tuning == "standard" else [0]
         for shift, tune_cost in TUNING_PENALTY.items():
