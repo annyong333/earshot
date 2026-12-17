@@ -13,10 +13,11 @@ from earshot.cleanup import (drop_faint_notes, drop_overtones, keep_real_attacks
 from earshot.beats import lock_to_attacks, steady_beats, track_beats
 from earshot.chords import detect_chords, tidy_chords
 from earshot.download import fetch_audio, fetch_video
-from earshot.fretting import best_fretting, mark_legato
+from earshot.fretting import best_fretting, fret_song, mark_legato
 from earshot.guitar import join_bends, keep_plucked_notes, low_notes_from_bass, transcribe_guitar
 from earshot.player import build_player
 from earshot.riff import repeat_cleanup
+from earshot.second_opinion import combine, guitab_notes
 from earshot.shapes import apply_shape_fingers
 from earshot.notation import beats_to_time, build_score, write_performance_midi
 from earshot.piano import Note, pedals_from_midi, transcribe_piano
@@ -116,6 +117,27 @@ def guitar_notes(stem: Path, song_dir: Path) -> list[Note]:
     return sorted(notes + low, key=lambda n: (n.start, n.pitch))
 
 
+def guitar_tab(stem: Path, song_dir: Path, style: str = "auto"):
+    """The guitar part as a tab (also what the test suite checks).
+
+    The tuning and capo are chosen from our own detector's notes (Guitab only
+    knows standard tuning, so its notes would pull the choice that way); the
+    tab itself is made from the notes both detectors agree on (see
+    earshot.second_opinion). Returns (fretting, scores of each tuning and capo,
+    repeat-cleanup report or None, the notes before fretting)."""
+    ours = guitar_notes(stem, song_dir)
+    notes, riff = repeat_cleanup(ours, stem)
+    fretting, capo_scores = best_fretting(notes, style=style)
+    theirs = guitab_notes(stem, song_dir)
+    if theirs is not None:
+        mixed = combine(ours, theirs)
+        print(f"Second detector: {len(ours)} of our notes and {len(theirs)} of Guitab's -> {len(mixed)} kept")
+        notes, riff = repeat_cleanup(mixed, stem)
+        fretting = fret_song(notes, fretting.capo, fretting.tuning_shift, style, fretting.tuning,
+                             open_rules=fretting.tuning != "standard")
+    return fretting, capo_scores, riff, notes
+
+
 def guitar_lesson(source: str, title: str | None = None, artist: str = "",
                   style: str = "auto") -> Path:
     """Make the guitar lesson player (guitar.html) plus guitar.mid / guitar.mp3.
@@ -126,13 +148,11 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "",
     title = title or wav.stem
     stem, _ = _stem_for(song_dir, "guitar")
 
-    notes, riff = repeat_cleanup(guitar_notes(stem, song_dir), stem)
+    fretting, capo_scores, riff, notes = guitar_tab(stem, song_dir, style)
     if riff:
         print(f"Repeating pattern of {riff.size} notes every {riff.size * riff.pulse:.2f} s: "
               f"{riff.cleaned} of {riff.groups} passes cleaned by their look-alikes, "
               f"{riff.before} -> {riff.after} notes")
-
-    fretting, capo_scores = best_fretting(notes, style=style)
     mark_legato(fretting.notes, pick_attacks(stem))
     top = sorted(capo_scores.items(), key=lambda kv: kv[1])[:3]
     print(f"Tuning {fretting.tuning} {fretting.tuning_shift:+d}, capo {fretting.capo} (best: "

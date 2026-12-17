@@ -110,9 +110,8 @@ def check_guitar_tunings(old: dict, new: dict) -> list[str]:
     Songs with a tab also get their final notes scored against it; those
     scores go in `new` and are compared with `old`."""
     from earshot import tabscore
-    from earshot.fretting import TUNINGS, best_fretting
-    from earshot.pipeline import guitar_notes
-    from earshot.riff import repeat_cleanup
+    from earshot.fretting import TUNINGS
+    from earshot.pipeline import guitar_tab
 
     wrong = []
     for song in json.loads((REPO / "tests" / "guitar_tunings.json").read_text(encoding="utf-8"))["songs"]:
@@ -121,8 +120,7 @@ def check_guitar_tunings(old: dict, new: dict) -> list[str]:
             print(f"  {song['title']}: skipped (not on this PC)")
             continue
         with contextlib.redirect_stdout(io.StringIO()):
-            notes, _ = repeat_cleanup(guitar_notes(folder / "guitar.wav", folder), folder / "guitar.wav")
-            f, _ = best_fretting(notes)
+            f, _, _, _ = guitar_tab(folder / "guitar.wav", folder)
         got = (f.tuning, f.tuning_shift, f.capo)
         want = (song["tuning"], song["shift"], song["capo"])
         ok = got == want
