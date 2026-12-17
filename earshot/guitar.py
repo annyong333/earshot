@@ -17,6 +17,7 @@ from earshot.piano import Note
 logging.getLogger().setLevel(logging.ERROR)  # Basic Pitch warns about missing TF
 
 SPARSE_NOTES_PER_SECOND = 3.0
+MIN_HZ = 52  # lowest pitch heard (A♭1): low enough for a low string tuned to D♭ or B♭
 LOW_SPLIT = 55  # G3: notes below this get the gentler low-note pluck test
 
 
@@ -102,7 +103,7 @@ def transcribe_guitar(wav: Path, onset_threshold: float = 0.5,
         return predict(
             str(source), build_icassp_2022_model_path(FilenameSuffix.onnx),
             onset_threshold=onset, frame_threshold=frame,
-            minimum_note_length=60, minimum_frequency=75, maximum_frequency=1400,
+            minimum_note_length=60, minimum_frequency=MIN_HZ, maximum_frequency=1400,
             melodia_trick=True)[2]
 
     events = run(onset_threshold, frame_threshold)
@@ -185,3 +186,59 @@ def join_bends(notes: list[Note], max_gap: float = 0.04, max_step_length: float 
             out.append(n)
     out.sort(key=lambda n: (n.start, n.pitch))
     return out
+
+
+# The separator sometimes files a guitar's lowest string under "bass". When
+# the bass track is this quiet next to the guitar (and rarely loud), there is
+# no bass player: it is leftover guitar. Measured: Carissa (solo guitar, low
+# open-B-flat string) 0.10 and 8%; songs with a bass player 0.28 (Little
+# Wing) and up, loud 39% of the time or more. A nearly silent bass track
+# (Blackbird, Dust in the Wind: 0.001) holds nothing missing, only scraps
+# the detector would turn into false low notes.
+LEFTOVER_BASS_LEVEL = 0.2
+SILENT_BASS_LEVEL = 0.03
+LEFTOVER_BASS_LOUD_SHARE = 0.2
+
+
+def leftover_bass_share(guitar_wav: Path, bass_wav: Path) -> tuple[float, float]:
+    """(bass level relative to guitar while the guitar plays, share of time
+    the bass track is at least half as loud as the guitar)."""
+    def frames(path):
+        y, _ = sf.read(str(path), dtype="float32", always_2d=True)
+        y = y.mean(axis=1)
+        y = y[:len(y) // 4096 * 4096].reshape(-1, 4096)
+        return np.sqrt((y ** 2).mean(axis=1))
+    g, b = frames(guitar_wav), frames(bass_wav)
+    n = min(len(g), len(b))
+    g, b = g[:n], b[:n]
+    playing = g > 0.5 * np.median(g)
+    if not playing.any():
+        return 0.0, 0.0
+    level = float(np.median(b[playing]) / max(float(np.median(g[playing])), 1e-9))
+    return level, float(np.mean(b > 0.5 * g))
+
+
+def low_notes_from_bass(guitar_wav: Path, bass_wav: Path, notes: list[Note],
+                        lowest: int = 34, highest: int = 47) -> list[Note]:
+    """Notes the guitar's low strings played that the separator put in the
+    bass track. Empty unless the bass track is only leftover guitar."""
+    if not bass_wav.exists():
+        return []
+    level, loud = leftover_bass_share(guitar_wav, bass_wav)
+    if not SILENT_BASS_LEVEL <= level < LEFTOVER_BASS_LEVEL or loud >= LEFTOVER_BASS_LOUD_SHARE:
+        return []
+    from basic_pitch import FilenameSuffix, build_icassp_2022_model_path
+    from basic_pitch.inference import predict
+
+    events = predict(str(bass_wav), build_icassp_2022_model_path(FilenameSuffix.onnx),
+                     onset_threshold=0.5, frame_threshold=0.3, minimum_note_length=60,
+                     minimum_frequency=40, maximum_frequency=200, melodia_trick=True)[2]
+    found = []
+    for s, e, p, a, _ in events:
+        p = int(p)
+        if lowest <= p <= highest and not any(
+                n.pitch == p and abs(n.start - s) < 0.06 for n in notes):
+            found.append(Note(p, float(s), float(e), int(min(127, max(1, a * 127)))))
+    print(f"Bass track is leftover guitar (level {level:.2f}, loud {loud:.0%}): "
+          f"added {len(found)} low-string notes from it")
+    return found

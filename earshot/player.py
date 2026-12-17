@@ -7,11 +7,27 @@ import json
 from pathlib import Path
 
 from earshot.chords import Chord
-from earshot.fretting import Fretting, TabNote
+from earshot.fretting import Fretting, TabNote, string_letters
 from earshot.render import EAR_MIXER_JS
 from earshot.tips import lesson_tips
 
 TUNING_NAMES = {0: "Standard", -1: "E♭ (half step down)", -2: "D (whole step down)"}
+STEPS_DOWN = {0: "", -1: ", a half step down", -2: ", a whole step down"}
+
+
+def tuning_text(f: Fretting) -> str:
+    if f.tuning == "standard":
+        return TUNING_NAMES.get(f.tuning_shift, f"{f.tuning_shift:+d} semitones")
+    letters = " ".join(string_letters(f.tuning, f.tuning_shift))
+    down = STEPS_DOWN.get(f.tuning_shift, f", {f.tuning_shift:+d} semitones")
+    return f"{f.tuning[0].upper()}{f.tuning[1:]}{down} ({letters})"
+
+
+def string_names(f: Fretting) -> list[str]:
+    """Names for strings 1 (top line of the tab) to 6."""
+    if f.tuning == "standard":
+        return ["e", "B", "G", "D", "A", "E"]
+    return string_letters(f.tuning, f.tuning_shift)[::-1]
 
 
 def _ordinal(n: int) -> str:
@@ -37,12 +53,14 @@ def build_player(out: Path, title: str, artist: str, video: str, fretting: Frett
         "offset": round(video_offset, 3),   # seconds the video's sound runs late
         "capo": capo,
         "capoText": f"{_ordinal(capo)} fret" if capo else "None",
-        "tuning": TUNING_NAMES.get(shift, f"{shift:+d} semitones"),
+        "tuning": tuning_text(fretting),
+        "strings": string_names(fretting),
         "notes": [[round(n.start, 3), round(n.end, 3), n.string, n.fret, n.finger, _marks(n)]
                   for n in sorted(fretting.notes, key=lambda n: (n.start, -n.string))],
         "chords": [[round(c.start, 3), round(c.end, 3), c.name(capo + shift), c.name(), head, tip]
-                   for c, (head, tip) in zip(chords, lesson_tips(chords, fretting.notes,
-                                                                  capo + shift))],
+                   for c, (head, tip) in zip(chords, lesson_tips(
+                       chords, fretting.notes, capo + shift,
+                       None if fretting.tuning == "standard" else string_names(fretting)))],
         "downbeats": [round(b, 3) for b in downbeats],
     }
     page = TEMPLATE.replace("__TITLE__", html_lib.escape(f"{title} — guitar"))
@@ -177,7 +195,7 @@ document.getElementById("capo").textContent = D.capoText + (D.tuning !== "Standa
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const C = { line: css("--line"), text: css("--text"), muted: css("--muted"), accent: css("--accent"),
             ink: css("--accent-ink"), dot: css("--dot"), panel: css("--panel"), bg: css("--bg") };
-const STRING_NAMES = ["e", "B", "G", "D", "A", "E"];   // string 1 (top) .. 6
+const STRING_NAMES = D.strings;   // string 1 (top) .. 6
 
 function setupCanvas(cv) {
   const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
@@ -514,7 +532,7 @@ function asciiTab() {
   const out = [`${D.title} - ${D.artist}`, `Tuning: ${D.tuning}   Capo: ${D.capoText}`,
                "Transcribed by Earshot (audio transcription, fingering inferred)",
                "h hammer-on  p pull-off  / \\ slide  b bend  ~ vibrato", ""];
-  const names = ["e", "B", "G", "D", "A", "E"];
+  const names = STRING_NAMES.map(s => s.padEnd(Math.max(...STRING_NAMES.map(x => x.length))));
   let block = null;
   const flush = () => { if (block) { out.push(block.chords.trimEnd(), ...block.strings.map((l, k) => names[k] + "|" + l)); out.push(""); } block = null; };
   for (const bar of bars) {
