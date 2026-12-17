@@ -8,7 +8,9 @@ the chords, and compares with the last saved scores (tests/scores.json):
     python -m earshot.evaluate           score every song, show changes
     python -m earshot.evaluate --save    ...and save these scores as the new baseline
     python -m earshot.evaluate --guitar  also check the guitar tuning and capo
-                                         Earshot picks (tests/guitar_tunings.json; slow)
+                                         Earshot picks (tests/guitar_tunings.json; slow),
+                                         and score the guitar notes against tabs
+                                         (tests/tabs/, see earshot.tabscore)
 
 A chord counts as right when its root and major/minor match the sheet
 (sevenths, sus and power chords aside), or when it names the same bass note
@@ -102,12 +104,14 @@ def evaluate_song(key: dict) -> dict | None:
     return result
 
 
-def check_guitar_tunings() -> list[str]:
+def check_guitar_tunings(old: dict, new: dict) -> list[str]:
     """Run the guitar lesson's tuning-and-capo choice on each song in
-    tests/guitar_tunings.json (notes already on this PC) and list mismatches."""
-    from earshot.fretting import best_fretting
-    from earshot.pipeline import guitar_notes
-    from earshot.riff import repeat_cleanup
+    tests/guitar_tunings.json (notes already on this PC) and list mismatches.
+    Songs with a tab also get their final notes scored against it; those
+    scores go in `new` and are compared with `old`."""
+    from earshot import tabscore
+    from earshot.fretting import TUNINGS
+    from earshot.pipeline import guitar_tab
 
     wrong = []
     for song in json.loads((REPO / "tests" / "guitar_tunings.json").read_text(encoding="utf-8"))["songs"]:
@@ -116,14 +120,25 @@ def check_guitar_tunings() -> list[str]:
             print(f"  {song['title']}: skipped (not on this PC)")
             continue
         with contextlib.redirect_stdout(io.StringIO()):
-            notes, _ = repeat_cleanup(guitar_notes(folder / "guitar.wav", folder), folder / "guitar.wav")
-            f, _ = best_fretting(notes)
+            f, _, _, _ = guitar_tab(folder / "guitar.wav", folder)
         got = (f.tuning, f.tuning_shift, f.capo)
         want = (song["tuning"], song["shift"], song["capo"])
         ok = got == want
         print(f"  {song['title']:45s} {'right' if ok else 'WRONG'}: {got[0]} {got[1]:+d}, capo {got[2]}")
         if not ok:
             wrong.append(f"{song['title']}: picked {got}, should be {want}")
+        if "tab" in song:
+            opens = [p + song["shift"] + song["capo"] for p in TUNINGS[song["tuning"]]]
+            phrases = tabscore.parse_tab((REPO / "tests" / "tabs" / song["tab"]).read_text(encoding="utf-8"), opens)
+            res = tabscore.score(f.notes, phrases)
+            key = "guitar: " + song["title"]
+            new[key] = {"notes right": res.right, "tab notes found": res.found}
+            for name, share in new[key].items():
+                before = old.get(key, {}).get(name)
+                change = "" if before is None else f"  (was {before:.0%})" if abs(share - before) > 1e-9 else "  (same)"
+                print(f"  {'':45s} {name:16s} {share:5.0%}{change}")
+                if before is not None and share < before - 0.005:
+                    wrong.append(f"{song['title']}: {name} {before:.0%} -> {share:.0%}")
     return wrong
 
 
@@ -150,7 +165,9 @@ def main(save: bool = False, guitar: bool = False) -> int:
     if guitar:
         print()
         print("Guitar tuning and capo")
-        worse += check_guitar_tunings()
+        worse += check_guitar_tunings(old, new)
+    else:   # keep the guitar baseline when only the piano songs ran
+        new.update({k: v for k, v in old.items() if k.startswith("guitar: ")})
     print()
     if worse:
         print("WORSE THAN BEFORE:\n  " + "\n  ".join(worse))

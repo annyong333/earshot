@@ -86,7 +86,12 @@ def describe(url: str) -> tuple[str, str]:
     with yt_dlp.YoutubeDL({"quiet": True, "noplaylist": True}) as ydl:
         info = ydl.extract_info(url, download=False)
     title = info.get("track") or info.get("title") or info["id"]
-    artist = info.get("artist") or info.get("creator") or info.get("channel") or ""
+    artist = info.get("artist") or info.get("creator") or ""
+    if not artist and " - " in title:
+        # 'Red House Painters - Trailways' uploaded by a fan: the artist is in the title
+        head, _, rest = title.partition(" - ")
+        artist, title = " ".join(head.split()), rest
+    artist = artist or info.get("channel") or ""
     return clean_title(title, artist.removesuffix(" - Topic")), artist.removesuffix(" - Topic")
 
 

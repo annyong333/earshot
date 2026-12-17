@@ -41,6 +41,11 @@ MIN_REPEAT = 0.15
 # Blackbird and Dust in the Wind, whose picking varies more, under 1.6)
 MIN_CONTRAST = 1.8
 MIN_FULL_GROUPS = 0.9
+# ...and the notes must actually be played on the pulse: the typical distance
+# from a note to its nearest pulse, as a share of a pulse (Carissa 0.11, Fast
+# Car 0.09; Young Love, played freely, 0.19, close to the 0.25 that notes with
+# no relation to the pulse would give)
+MAX_OFF_PULSE = 0.14
 
 
 @dataclass
@@ -78,6 +83,13 @@ def _split_if_needed(beats: np.ndarray, notes: list[Note]) -> np.ndarray:
         return beats
     halves = (beats[:-1] + beats[1:]) / 2
     return np.sort(np.concatenate([beats, halves]))
+
+
+def _off_pulse(notes: list[Note], grid: np.ndarray) -> float:
+    starts = np.array([n.start for n in notes])
+    i = np.clip(np.searchsorted(grid, starts), 1, len(grid) - 1)
+    pulse = float(np.median(np.diff(grid)))
+    return float(np.median(np.minimum(starts - grid[i - 1], grid[i] - starts)) / pulse)
 
 
 def _snap(notes: list[Note], grid: np.ndarray) -> np.ndarray:
@@ -211,7 +223,7 @@ def repeat_cleanup(notes: list[Note], wav) -> tuple[list[Note], RiffReport | Non
     if len(notes) < 200:
         return notes, None
     grid = _split_if_needed(pulses(wav), notes)
-    if len(grid) < 50:
+    if len(grid) < 50 or _off_pulse(notes, grid) > MAX_OFF_PULSE:
         return notes, None
     size, repeat, contrast = _pattern_length(notes, _snap(notes, grid), len(grid))
     if repeat < MIN_REPEAT or contrast < MIN_CONTRAST:
