@@ -25,6 +25,8 @@ from pathlib import Path
 
 import numpy as np
 
+from dataclasses import replace
+
 from earshot.piano import Note
 
 REPO = Path(__file__).resolve().parents[1]
@@ -33,6 +35,11 @@ SAME_NOTE = 0.07     # seconds: two detectors' notes this close, same pitch, are
 OURS_LOUD = 65       # keep a note only we hear from this loud (0-127)
 THEIRS_SURE = 0.8    # keep a note only Guitab hears from this sure (0-1)
 LOWEST_THEY_HEAR = 40   # low E: Guitab can't report anything lower
+# Guitab places notes about 10 ms after the pick attacks found in the audio
+# (ours: 3-11 ms before them), so the notes only Guitab hears are moved this
+# much earlier. (Taking Guitab's time for the notes both hear, too, split
+# some of Fast Car's chords: tab notes found 82% -> 78%.)
+THEIR_LAG = 0.010
 
 
 def guitab_notes(stem: Path, song_dir: Path) -> list[tuple[Note, float]] | None:
@@ -54,26 +61,30 @@ def guitab_notes(stem: Path, song_dir: Path) -> list[tuple[Note, float]] | None:
 
 
 def _heard_by(notes: list[Note], others: list[Note]) -> np.ndarray:
-    """For each note: does `others` have the same pitch starting within SAME_NOTE?"""
-    starts: dict[int, np.ndarray] = {}
-    for n in others:
-        starts.setdefault(n.pitch, []).append(n.start)
-    starts = {p: np.sort(v) for p, v in starts.items()}
+    """For each note: the index of the note in `others` with the same pitch
+    starting within SAME_NOTE of it (the closest), or -1."""
+    starts: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    for k, n in enumerate(others):
+        starts.setdefault(n.pitch, []).append((n.start, k))
+    starts = {p: (np.array([t for t, _ in v]), np.array([k for _, k in v])) for p, v in
+              ((p, sorted(v)) for p, v in starts.items())}
     out = []
     for n in notes:
-        s = starts.get(n.pitch)
-        if s is None:
-            out.append(False)
+        if n.pitch not in starts:
+            out.append(-1)
             continue
+        s, idx = starts[n.pitch]
         i = np.searchsorted(s, n.start)
-        out.append(any(abs(s[j] - n.start) <= SAME_NOTE for j in (i - 1, i) if 0 <= j < len(s)))
-    return np.array(out, bool)
+        near = [j for j in (i - 1, i) if 0 <= j < len(s) and abs(s[j] - n.start) <= SAME_NOTE]
+        out.append(int(idx[min(near, key=lambda j: abs(s[j] - n.start))]) if near else -1)
+    return np.array(out, int)
 
 
 def combine(ours: list[Note], theirs: list[tuple[Note, float]]) -> list[Note]:
-    their_notes = [n for n, _ in theirs]
-    both = _heard_by(ours, their_notes)
-    kept = [n for n, b in zip(ours, both) if b or n.velocity >= OURS_LOUD or n.pitch < LOWEST_THEY_HEAR]
-    seen = _heard_by(their_notes, ours)
-    kept += [n for (n, sure), b in zip(theirs, seen) if not b and sure >= THEIRS_SURE]
+    their_notes = [replace(n, start=n.start - THEIR_LAG, end=n.end - THEIR_LAG) for n, _ in theirs]
+    match = _heard_by(ours, their_notes)
+    kept = [n for n, m in zip(ours, match)
+            if m >= 0 or n.velocity >= OURS_LOUD or n.pitch < LOWEST_THEY_HEAR]
+    seen = _heard_by(their_notes, ours) >= 0
+    kept += [n for n, (_, sure), b in zip(their_notes, theirs, seen) if not b and sure >= THEIRS_SURE]
     return sorted(kept, key=lambda n: (n.start, n.pitch))
