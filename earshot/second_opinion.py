@@ -12,7 +12,11 @@ hear is very likely real. Scored against nine published tabs
 
 but not a note only ours hears an octave or two above a note sounding at the
 same moment: that is usually the lower string's overtone (of such notes the
-tabs had 94 as ghosts, 31 as real),
+tabs had 94 as ghosts, 31 as real). And when a note is plucked again, at
+least as loudly, within DOUBLE_GAP, the first one is dropped: it is usually
+the same pluck heard early (in Carissa, a soft G joined to the bass note just
+before the real G). Notes right went up 1-2 points in five of the eight tab
+songs; tab notes found went down a point at most.
 
 took the share of right notes from 60% to 68% on average, and the share of
 the tab's notes found from 74% to 76%.
@@ -45,6 +49,7 @@ LOWEST_THEY_HEAR = 40   # low E: Guitab can't report anything lower
 # some of Fast Car's chords: tab notes found 82% -> 78%.)
 THEIR_LAG = 0.010
 SAME_TIME = 0.06     # seconds: an octave above a note starting this close is a likely overtone
+DOUBLE_GAP = 0.25    # seconds: a note this soon before the same pitch, no louder, is a double
 
 
 def guitab_notes(stem: Path, song_dir: Path) -> list[tuple[Note, float]] | None:
@@ -97,4 +102,17 @@ def combine(ours: list[Note], theirs: list[tuple[Note, float]]) -> list[Note]:
             if m >= 0 or ((n.velocity >= OURS_LOUD or n.pitch < LOWEST_THEY_HEAR) and not overtone(n))]
     seen = _heard_by(their_notes, ours) >= 0
     kept += [n for n, (_, sure), b in zip(their_notes, theirs, seen) if not b and sure >= THEIRS_SURE]
-    return sorted(kept, key=lambda n: (n.start, n.pitch))
+    return _drop_early_doubles(sorted(kept, key=lambda n: (n.start, n.pitch)))
+
+
+def _drop_early_doubles(notes: list[Note]) -> list[Note]:
+    """Drop a note when the same pitch starts again, at least as loud, within
+    DOUBLE_GAP (but not as part of the same chord)."""
+    next_same: dict[int, Note] = {}
+    out = []
+    for n in reversed(notes):
+        later = next_same.get(n.pitch)
+        if not (later and SAME_NOTE / 2 < later.start - n.start <= DOUBLE_GAP and later.velocity >= n.velocity):
+            out.append(n)
+        next_same[n.pitch] = n
+    return out[::-1]
