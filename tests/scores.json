@@ -20,7 +20,9 @@
  },
  "guitar: Sun Kil Moon - Carissa": {
   "notes right": 0.5534200113058225,
-  "tab notes found": 0.7642466822794691
+  "tab notes found": 0.7642466822794691,
+  "tab bars with a bar line": 0.34076433121019106,
+  "bar lines on a tab bar": 0.3143712574850299
  },
  "guitar: Sun Kil Moon - Young Love": {
   "notes right": 0.8006932409012132,
@@ -28,26 +30,38 @@
  },
  "guitar: Red House Painters - Trailways": {
   "notes right": 0.6259791122715405,
-  "tab notes found": 0.7382602001539645
+  "tab notes found": 0.7382602001539645,
+  "tab bars with a bar line": 0.2671232876712329,
+  "bar lines on a tab bar": 0.5668449197860963
  },
  "guitar: Tracy Chapman - Fast Car": {
   "notes right": 0.7379518072289156,
-  "tab notes found": 0.8092485549132948
+  "tab notes found": 0.8092485549132948,
+  "tab bars with a bar line": 0.6666666666666666,
+  "bar lines on a tab bar": 0.9568965517241379
  },
  "guitar: The Beatles - Blackbird": {
   "notes right": 0.6255144032921811,
-  "tab notes found": 0.7307692307692307
+  "tab notes found": 0.7307692307692307,
+  "tab bars with a bar line": 0.4105263157894737,
+  "bar lines on a tab bar": 0.34545454545454546
  },
  "guitar: Led Zeppelin - Stairway to Heaven": {
   "notes right": 0.6671105193075899,
-  "tab notes found": 0.7143536121673004
+  "tab notes found": 0.7143536121673004,
+  "tab bars with a bar line": 0.3822525597269625,
+  "bar lines on a tab bar": 0.8467741935483871
  },
  "guitar: Metallica - Nothing Else Matters": {
   "notes right": 0.6642480211081794,
-  "tab notes found": 0.7276011560693642
+  "tab notes found": 0.7276011560693642,
+  "tab bars with a bar line": 0.6140350877192983,
+  "bar lines on a tab bar": 0.5233160621761658
  },
  "guitar: Kansas - Dust in the Wind": {
   "notes right": 0.7419112114371708,
-  "tab notes found": 0.7831612390786339
+  "tab notes found": 0.7831612390786339,
+  "tab bars with a bar line": 0.4292929292929293,
+  "bar lines on a tab bar": 0.9545454545454546
  }
 }

@@ -10,7 +10,8 @@ the chords, and compares with the last saved scores (tests/scores.json):
     python -m earshot.evaluate --guitar  also check the guitar tuning and capo
                                          Earshot picks (tests/guitar_tunings.json; slow),
                                          and score the guitar notes against tabs
-                                         (tests/tabs/, see earshot.tabscore)
+                                         (tests/tabs/, see earshot.tabscore), and the
+                                         lesson's bar lines against the tabs' bar lines
 
 A chord counts as right when its root and major/minor match the sheet
 (sevenths, sus and power chords aside), or when it names the same bass note
@@ -111,7 +112,7 @@ def check_guitar_tunings(old: dict, new: dict) -> list[str]:
     scores go in `new` and are compared with `old`."""
     from earshot import tabscore
     from earshot.fretting import TUNINGS
-    from earshot.pipeline import guitar_tab
+    from earshot.pipeline import guitar_bar_lines, guitar_tab
 
     wrong = []
     for song in json.loads((REPO / "tests" / "guitar_tunings.json").read_text(encoding="utf-8"))["songs"]:
@@ -129,14 +130,19 @@ def check_guitar_tunings(old: dict, new: dict) -> list[str]:
             wrong.append(f"{song['title']}: picked {got}, should be {want}")
         if "tab" in song:
             opens = [p + song["shift"] + song["capo"] for p in TUNINGS[song["tuning"]]]
-            phrases = tabscore.parse_tab((REPO / "tests" / "tabs" / song["tab"]).read_text(encoding="utf-8"), opens)
-            res = tabscore.score(f.notes, phrases)
+            text = (REPO / "tests" / "tabs" / song["tab"]).read_text(encoding="utf-8")
+            res = tabscore.score(f.notes, tabscore.parse_tab(text, opens))
             key = "guitar: " + song["title"]
             new[key] = {"notes right": res.right, "tab notes found": res.found}
+            if folder.with_suffix(".wav").exists():
+                with contextlib.redirect_stdout(io.StringIO()):
+                    bars = tabscore.bar_check(res, guitar_bar_lines(folder), tabscore.bar_starts(text, opens))
+                if bars:   # the tab has bar lines
+                    new[key]["tab bars with a bar line"], new[key]["bar lines on a tab bar"] = bars
             for name, share in new[key].items():
                 before = old.get(key, {}).get(name)
                 change = "" if before is None else f"  (was {before:.0%})" if abs(share - before) > 1e-9 else "  (same)"
-                print(f"  {'':45s} {name:16s} {share:5.0%}{change}")
+                print(f"  {'':45s} {name:24s} {share:5.0%}{change}")
                 if before is not None and share < before - 0.005:
                     wrong.append(f"{song['title']}: {name} {before:.0%} -> {share:.0%}")
     return wrong
