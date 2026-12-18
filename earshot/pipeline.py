@@ -90,6 +90,11 @@ def _beats(wav: Path, song_dir: Path) -> tuple[np.ndarray, np.ndarray]:
     return beats, downbeats
 
 
+def guitar_bar_lines(song_dir: Path) -> np.ndarray:
+    """The bar lines (downbeat times) the guitar lesson shows."""
+    return _beats(song_dir.with_suffix(".wav"), song_dir)[1]
+
+
 def pick_attacks(wav: Path) -> np.ndarray:
     """Moments where a string was picked (sudden bursts in the whole track)."""
     import librosa
@@ -157,11 +162,15 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "",
     top = sorted(capo_scores.items(), key=lambda kv: kv[1])[:3]
     print(f"Tuning {fretting.tuning} {fretting.tuning_shift:+d}, capo {fretting.capo} (best: "
           + ", ".join(f"{t} {s:+d} capo {c} = {v:.0f}" for (t, s, c), v in top) + ")")
-    beats, downbeats = _beats(wav, song_dir)
-    if riff:   # one bar per pass of the pattern (each pass is one chord's arpeggio)
-        beats = downbeats = np.array(riff.starts)
-    chords = tidy_chords(detect_chords(notes, beats, song_dir / "bass.wav"),
-                         float(np.median(np.diff(beats))))
+    beats, downbeats = _beats(wav, song_dir)   # the same bar lines as guitar_bar_lines
+    # chords are found pass by pass of a repeating pattern (each pass is one
+    # chord's arpeggio), but bar lines always come from the beat tracker: a
+    # pattern can start mid-bar or span two bars (Fast Car's starts about a
+    # beat after the bar line), and its passes as bars missed nearly every
+    # bar line in the tab
+    steps = np.array(riff.starts) if riff else beats
+    chords = tidy_chords(detect_chords(notes, steps, song_dir / "bass.wav"),
+                         float(np.median(np.diff(steps))))
     if fretting.tuning == "standard":   # the usual chord shapes only exist in standard tuning
         print(f"Used standard chord-shape fingers for "
               f"{apply_shape_fingers(fretting.notes, chords, fretting.capo + fretting.tuning_shift)} notes")
