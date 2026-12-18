@@ -361,7 +361,9 @@ def assign_fingers(tab: list[TabNote], window: float = 1.0) -> None:
 
 # Tuning a half step down (Hendrix, Stevie Ray Vaughan, Nirvana...) is common;
 # a whole step down is rarer, so it has to fit clearly better to be chosen.
-TUNING_PENALTY = {0: 0.0, -1: 0.02, -2: 0.06}   # per note
+# (0.06 let Stairway on MVSEP's guitar track tip to a whole step down; anything
+# from 0.07 to 0.10 got all nine test songs right on both guitar tracks.)
+TUNING_PENALTY = {0: 0.0, -1: 0.02, -2: 0.08}   # per note
 
 
 def best_fretting(notes: list[Note], max_capo: int = 7,

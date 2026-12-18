@@ -23,7 +23,7 @@ from earshot.notation import beats_to_time, build_score, write_performance_midi
 from earshot.piano import Note, pedals_from_midi, transcribe_piano
 from earshot.render import render_html
 from earshot.separate import separate
-from earshot.mvsep import piano_track as mvsep_piano_track, transkun_midi
+from earshot.mvsep import guitar_track as mvsep_guitar_track, piano_track as mvsep_piano_track, transkun_midi
 
 WORK = Path("work")
 
@@ -105,6 +105,17 @@ def pick_attacks(wav: Path) -> np.ndarray:
                                       units="time", delta=0.1)
 
 
+def guitar_stem(wav: Path, song_dir: Path, online: bool = True) -> Path:
+    """The guitar track to transcribe. MVSEP's guitar model (BS Roformer SW)
+    beat Demucs's guitar track on all five tab songs tried (Carissa: notes
+    right 57% -> 64%, tab notes found 76% -> 83%); Demucs's is the fallback.
+    `online=False` uses only what's already on this PC, for the test suite."""
+    stem = mvsep_guitar_track(wav, song_dir) if online else song_dir / "guitar_mvsep.wav"
+    if stem is None or not stem.exists() or _sounding_share(stem) < 0.3:
+        stem, _ = _stem_for(song_dir, "guitar")
+    return stem
+
+
 def guitar_notes(stem: Path, song_dir: Path) -> list[Note]:
     """The guitar's notes, cleaned up (also what the test suite checks).
     Detected notes are cached next to the stem, so a rebuild is quick."""
@@ -151,7 +162,8 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "",
     "open" or "lead" uses one for the whole song."""
     wav, song_dir = _prepare(source)
     title = title or wav.stem
-    stem, _ = _stem_for(song_dir, "guitar")
+    stem = guitar_stem(wav, song_dir)
+    print(f"Guitar track: {stem.name}")
 
     fretting, capo_scores, riff, notes = guitar_tab(stem, song_dir, style)
     if riff:
