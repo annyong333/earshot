@@ -10,16 +10,17 @@ hear is very likely real. Scored against nine published tabs
   can't hear at all: it only knows standard tuning),
 - notes only Guitab hears, if it is quite sure of them,
 
-but not a note only ours hears an octave or two above a note sounding at the
-same moment: that is usually the lower string's overtone (of such notes the
-tabs had 94 as ghosts, 31 as real). And when a note is plucked again, at
-least as loudly, within DOUBLE_GAP, the first one is dropped: it is usually
-the same pluck heard early (in Carissa, a soft G joined to the bass note just
-before the real G). Notes right went up 1-2 points in five of the eight tab
-songs; tab notes found went down a point at most.
-
 took the share of right notes from 60% to 68% on average, and the share of
-the tab's notes found from 74% to 76%.
+the tab's notes found from 74% to 76%. Two later rules:
+
+- a note only ours hears an octave or two above a note sounding at the same
+  moment is dropped: it is usually the lower string's overtone (of such notes
+  the tabs had 94 as ghosts, 31 as real);
+- when a note is plucked again, at least as loudly, within DOUBLE_GAP, the
+  first one is dropped: it is usually the same pluck heard early (in Carissa,
+  a soft G joined to the bass note just before the real G). Notes right went
+  up 1-2 points in five of the eight tab songs; tab notes found went down a
+  point at most.
 
 Guitab is optional: if it isn't set up (see scripts/guitab_notes.py), the
 notes are used as they are.
