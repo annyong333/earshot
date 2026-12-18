@@ -60,7 +60,9 @@ def guitab_notes(stem: Path, song_dir: Path) -> list[tuple[Note, float]] | None:
     if not cache.exists():
         if not GUITAB_PYTHON.exists():
             return None
-        p = subprocess.run([str(GUITAB_PYTHON), str(REPO / "scripts" / "guitab_notes.py"), str(stem), str(cache)],
+        # absolute paths: Guitab runs from its own folder
+        p = subprocess.run([str(GUITAB_PYTHON), str(REPO / "scripts" / "guitab_notes.py"),
+                            str(stem.resolve()), str(cache.resolve())],
                            cwd=GUITAB_PYTHON.parents[2], capture_output=True, text=True,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if p.returncode != 0 or not cache.exists():
