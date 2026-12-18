@@ -10,6 +10,10 @@ hear is very likely real. Scored against nine published tabs
   can't hear at all: it only knows standard tuning),
 - notes only Guitab hears, if it is quite sure of them,
 
+but not a note only ours hears an octave or two above a note sounding at the
+same moment: that is usually the lower string's overtone (of such notes the
+tabs had 94 as ghosts, 31 as real),
+
 took the share of right notes from 60% to 68% on average, and the share of
 the tab's notes found from 74% to 76%.
 
@@ -40,6 +44,7 @@ LOWEST_THEY_HEAR = 40   # low E: Guitab can't report anything lower
 # much earlier. (Taking Guitab's time for the notes both hear, too, split
 # some of Fast Car's chords: tab notes found 82% -> 78%.)
 THEIR_LAG = 0.010
+SAME_TIME = 0.06     # seconds: an octave above a note starting this close is a likely overtone
 
 
 def guitab_notes(stem: Path, song_dir: Path) -> list[tuple[Note, float]] | None:
@@ -83,8 +88,13 @@ def _heard_by(notes: list[Note], others: list[Note]) -> np.ndarray:
 def combine(ours: list[Note], theirs: list[tuple[Note, float]]) -> list[Note]:
     their_notes = [replace(n, start=n.start - THEIR_LAG, end=n.end - THEIR_LAG) for n, _ in theirs]
     match = _heard_by(ours, their_notes)
+    starts = np.array([n.start for n in ours])
+    pitches = np.array([n.pitch for n in ours])
+
+    def overtone(n: Note) -> bool:
+        return bool(np.any((np.abs(starts - n.start) <= SAME_TIME) & np.isin(n.pitch - pitches, (12, 24))))
     kept = [n for n, m in zip(ours, match)
-            if m >= 0 or n.velocity >= OURS_LOUD or n.pitch < LOWEST_THEY_HEAR]
+            if m >= 0 or ((n.velocity >= OURS_LOUD or n.pitch < LOWEST_THEY_HEAR) and not overtone(n))]
     seen = _heard_by(their_notes, ours) >= 0
     kept += [n for n, (_, sure), b in zip(their_notes, theirs, seen) if not b and sure >= THEIRS_SURE]
     return sorted(kept, key=lambda n: (n.start, n.pitch))
