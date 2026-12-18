@@ -19,35 +19,49 @@
   "whole song": 0.7976190476190477
  },
  "guitar: Sun Kil Moon - Carissa": {
-  "notes right": 0.5534200113058225,
-  "tab notes found": 0.7642466822794691
+  "notes right": 0.5729040097205347,
+  "tab notes found": 0.756214915797915,
+  "tab bars with a bar line": 0.36727272727272725,
+  "bar lines on a tab bar": 0.3018292682926829
  },
  "guitar: Sun Kil Moon - Young Love": {
-  "notes right": 0.8006932409012132,
-  "tab notes found": 0.7924528301886793
+  "notes right": 0.8092723004694836,
+  "tab notes found": 0.7929844738355377
  },
  "guitar: Red House Painters - Trailways": {
-  "notes right": 0.6259791122715405,
-  "tab notes found": 0.7382602001539645
+  "notes right": 0.6511789181692095,
+  "tab notes found": 0.742879746835443,
+  "tab bars with a bar line": 0.25586854460093894,
+  "bar lines on a tab bar": 0.5621621621621622
  },
  "guitar: Tracy Chapman - Fast Car": {
-  "notes right": 0.7379518072289156,
-  "tab notes found": 0.8092485549132948
+  "notes right": 0.7435114503816794,
+  "tab notes found": 0.8042939719240297,
+  "tab bars with a bar line": 0.6646706586826348,
+  "bar lines on a tab bar": 0.9565217391304348
  },
  "guitar: The Beatles - Blackbird": {
-  "notes right": 0.6255144032921811,
-  "tab notes found": 0.7307692307692307
+  "notes right": 0.6325036603221084,
+  "tab notes found": 0.7409948542024014,
+  "tab bars with a bar line": 0.42857142857142855,
+  "bar lines on a tab bar": 0.3486238532110092
  },
  "guitar: Led Zeppelin - Stairway to Heaven": {
-  "notes right": 0.6671105193075899,
-  "tab notes found": 0.7143536121673004
+  "notes right": 0.6741573033707865,
+  "tab notes found": 0.703125,
+  "tab bars with a bar line": 0.38652482269503546,
+  "bar lines on a tab bar": 0.824
  },
  "guitar: Metallica - Nothing Else Matters": {
-  "notes right": 0.6642480211081794,
-  "tab notes found": 0.7276011560693642
+  "notes right": 0.6814658210007047,
+  "tab notes found": 0.7184249628528975,
+  "tab bars with a bar line": 0.6352201257861635,
+  "bar lines on a tab bar": 0.5185185185185185
  },
  "guitar: Kansas - Dust in the Wind": {
-  "notes right": 0.7419112114371708,
-  "tab notes found": 0.7831612390786339
+  "notes right": 0.7586206896551724,
+  "tab notes found": 0.7762630312750601,
+  "tab bars with a bar line": 0.4321608040201005,
+  "bar lines on a tab bar": 0.9550561797752809
  }
 }

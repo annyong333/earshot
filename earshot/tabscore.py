@@ -40,6 +40,7 @@ class TabScore:
     missed: Counter = field(default_factory=Counter)   # tab pitches not heard
     extra: Counter = field(default_factory=Counter)    # heard pitches the tab doesn't have
     walk: list = field(default_factory=list)   # (heard event, tab event or None) in order
+    pairs: list = field(default_factory=list)  # (time heard, index of the tab event it matched)
 
 
 _LABEL = re.compile(r"^\s*(?:\[tab\])?\s*(?:[A-Ga-g][b#]?)?\s*\|?")
@@ -53,6 +54,16 @@ def parse_tab(text: str, open_strings: list[int]) -> list[list[set[int]]]:
     """The tab's phrases, each a list of events (sets of sounding MIDI pitches).
     `open_strings` are the open strings' sounding pitches, lowest first (so
     a capo or a tuned-down guitar is already included)."""
+    return [[e for e, _ in p] for p in _parse(text, open_strings)]
+
+
+def bar_starts(text: str, open_strings: list[int]) -> list[list[bool]]:
+    """Like parse_tab, but for each event: does it start a bar (comes right
+    after one of the tab's `|` bar lines)? All False for a tab without them."""
+    return [[b for _, b in p] for p in _parse(text, open_strings)]
+
+
+def _parse(text: str, open_strings: list[int]) -> list[list[tuple[set[int], bool]]]:
     lines = [l for l in text.replace("[/tab]", "").splitlines() if l.strip()]
     phrases = []
     i = 0
@@ -62,10 +73,12 @@ def parse_tab(text: str, open_strings: list[int]) -> list[list[set[int]]]:
             i += 1
             continue
         spans = []   # (start column, end column, pitch)
+        bars: set[int] = set()   # columns of bar lines
         for row, line in enumerate(block):
             line = re.sub(r"\([^)]*\)", lambda m: "-" * len(m.group()), line)
             m = _LABEL.match(line)
             body = line[m.end():]
+            bars.update(k for k, ch in enumerate(body) if ch == "|")
             for num in re.finditer(r"\d+", body):
                 spans.append((num.start(), num.end(), open_strings[5 - row] + int(num.group())))
         events: list[tuple[int, int, set[int]]] = []
@@ -75,24 +88,42 @@ def parse_tab(text: str, open_strings: list[int]) -> list[list[set[int]]]:
                 events[-1] = (events[-1][0], max(events[-1][1], end), events[-1][2])
             else:
                 events.append((start, end, {pitch}))
-        if events:
-            phrases.append([e[2] for e in events])
+        if bars:
+            bars.add(-1)    # the start of the line (its label's bar line)
+        lines_at = sorted(bars)
+        out = []
+        for start, _, pitches in events:
+            # on the bar's first beat: just after a bar line (within a fifth
+            # of the bar's width, as tabs pad a little after the line)
+            k = np.searchsorted(lines_at, start) - 1
+            on_bar = False
+            if k >= 0:
+                end = lines_at[k + 1] if k + 1 < len(lines_at) else max(e[1] for e in events) + 1
+                on_bar = start - lines_at[k] <= max(2, 0.2 * (end - lines_at[k]))
+            out.append((pitches, on_bar))
+        if out:
+            phrases.append(out)
         i += 6
     return phrases
 
 
 def note_events(notes: list[Note]) -> list[set[int]]:
+    return [e for _, e in _timed_events(notes)]
+
+
+def _timed_events(notes: list[Note]) -> list[tuple[float, set[int]]]:
     events: list[tuple[float, set[int]]] = []
     for n in sorted(notes, key=lambda n: n.start):
         if events and n.start - events[-1][0] <= CHORD_GAP:
             events[-1][1].add(n.pitch)
         else:
             events.append((n.start, {n.pitch}))
-    return [e[1] for e in events]
+    return events
 
 
 def score(notes: list[Note], phrases: list[list[set[int]]]) -> TabScore:
-    got = note_events(notes)
+    timed = _timed_events(notes)
+    got = [e for _, e in timed]
     tab = [e for p in phrases for e in p]               # every tab event, one state each
     phrase_of = np.array([k for k, p in enumerate(phrases) for _ in p])
     first = np.array([j == 0 for p in phrases for j in range(len(p))])
@@ -142,6 +173,7 @@ def score(notes: list[Note], phrases: list[list[set[int]]]) -> TabScore:
     missed: Counter = Counter()
     extra: Counter = Counter()
     walk = []
+    pairs = []
     prev = -1
     for t, s in enumerate(path):
         walk.append((got[t], None if s < 0 or s == prev else tab[s]))
@@ -150,6 +182,8 @@ def score(notes: list[Note], phrases: list[list[set[int]]]) -> TabScore:
             prev = s
             continue
         matched += len(got[t] & tab[s])
+        if got[t] & tab[s]:
+            pairs.append((timed[t][0], s))
         extra.update(got[t] - tab[s])
         missed.update(tab[s] - got[t])
         if prev < 0 or first[s] or phrase_of[prev] != phrase_of[s] or s < prev:
@@ -163,4 +197,27 @@ def score(notes: list[Note], phrases: list[list[set[int]]]) -> TabScore:
         prev = s
     total = sum(len(e) for e in got)
     return TabScore(matched / max(total, 1), matched / max(tab_notes, 1), matched, total,
-                    tab_notes, phrases_used, missed, extra, walk)
+                    tab_notes, phrases_used, missed, extra, walk, pairs)
+
+
+def bar_check(res: TabScore, downbeats, on_bar: list[list[bool]], near: float = 0.12) -> tuple[float, float] | None:
+    """How well bar lines (`downbeats`, in seconds) agree with the tab's, over
+    the stretches the score lined up with it: the share of the tab's bar
+    starts heard that have a bar line within `near` seconds, and the share of
+    the bar lines that fall on a tab bar start (counting only bar lines that
+    land on a lined-up note). None when the tab has no bar lines."""
+    flat = [b for p in on_bar for b in p]
+    if not any(flat) or not res.pairs:
+        return None
+    downbeats = np.sort(np.asarray(downbeats, float))
+    times = np.array([t for t, _ in res.pairs])
+    starts = np.array([flat[s] for _, s in res.pairs])
+
+    def gap(t: float, among: np.ndarray) -> float:
+        i = np.searchsorted(among, t)
+        return min(abs(among[j] - t) for j in (i - 1, i) if 0 <= j < len(among)) if len(among) else np.inf
+    if not starts.any() or not len(downbeats):
+        return None
+    found = float(np.mean([gap(t, downbeats) <= near for t in times[starts]]))
+    on = [starts[np.argmin(np.abs(times - d))] for d in downbeats if gap(d, times) <= near]
+    return found, float(np.mean(on)) if on else 0.0
