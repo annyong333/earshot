@@ -22,6 +22,12 @@ the tab's notes found from 74% to 76%. Two later rules:
   up 1-2 points in five of the eight tab songs; tab notes found went down a
   point at most.
 
+What's left over (December 2026, eight tab songs): about 9% of notes fall
+in stretches the tab leaves out, about 5% are open strings the tab doesn't
+have there, and octaves and fifths of real notes are about 2-3% each. None
+of loudness, time since the same note, or Guitab's confidence picked these
+out: at every level, most such notes were real.
+
 Guitab is optional: if it isn't set up (see scripts/guitab_notes.py), the
 notes are used as they are.
 """
