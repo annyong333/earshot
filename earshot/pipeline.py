@@ -210,7 +210,7 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "",
     print(f"Video sound is {offset * 1000:+.0f} ms from the transcribed audio")
     out = build_player(song_dir / "guitar.html", title, artist, video.name, fretting,
                        chords, beats.tolist(), downbeats.tolist(), offset,
-                       compare="guitar_compare.mp3")
+                       compare="guitar_compare.mp3", earshot="guitar.mp3")
     print(f"Wrote {out}")
     return out
 
