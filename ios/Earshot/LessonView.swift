@@ -2,22 +2,29 @@ import AVFoundation
 import SwiftUI
 import WebKit
 
-/// Shows a saved lesson: the guitar player page (video, fretboard, tab) and/or
-/// the piano sheet music with its recording.
+/// Shows a saved lesson: the guitar player page (video, fretboard, tab), the
+/// piano sheet music with its recording, and the Song Guide when there is one.
 struct LessonView: View {
     let song: API.Song
+    let parts: [String]
     @State private var part: String
 
     init(song: API.Song) {
         self.song = song
+        // the Song Guide comes with piano lessons, as its own page
+        let guide = FileManager.default.fileExists(
+            atPath: Store.folder(for: song.id).appendingPathComponent("guide.html").path)
+        parts = song.parts + (guide ? ["guide"] : [])
         _part = State(initialValue: song.parts.first ?? "guitar")
     }
 
+    static func name(_ part: String) -> String { part == "guide" ? "Song guide" : part.capitalized }
+
     var body: some View {
         VStack(spacing: 0) {
-            if song.parts.count > 1 {
+            if parts.count > 1 {
                 Picker("Part", selection: $part) {
-                    ForEach(song.parts, id: \.self) { Text($0.capitalized).tag($0) }
+                    ForEach(parts, id: \.self) { Text(LessonView.name($0)).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)

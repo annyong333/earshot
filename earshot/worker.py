@@ -41,7 +41,7 @@ CFG = json.loads((KEYS / "earshot-worker.json").read_text(encoding="utf-8-sig"))
 WORK = REPO / "work"
 LOCK = WORK / "worker.lock"
 NS = "es"
-FILES = {"guitar": ["guitar.html", "video.mp4", "guitar_compare.mp3"],
+FILES = {"guitar": ["guitar.html", "video.mp4", "guitar.mp3", "guitar_compare.mp3"],
          "piano": ["piano.html", "piano.mp3", "piano_compare.mp3"]}
 # The Song Guide comes with the piano lesson; it's a bonus, so a song without
 # one (the guide step failed) still counts as done.

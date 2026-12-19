@@ -44,12 +44,15 @@ def _marks(n: TabNote) -> str:
 
 def build_player(out: Path, title: str, artist: str, video: str, fretting: Fretting,
                  chords: list[Chord], beats: list[float], downbeats: list[float],
-                 video_offset: float = 0.0, compare: str | None = None) -> Path:
-    """`compare`: a stereo file with the isolated guitar in the left ear and
-    Earshot's version in the right, offered by the Compare button."""
+                 video_offset: float = 0.0, compare: str | None = None,
+                 earshot: str | None = None) -> Path:
+    """`earshot`: Earshot's version on its own (the notes played back, no
+    song). `compare`: a stereo file with the isolated guitar in the left ear
+    and Earshot's version in the right. The Hear buttons switch between the
+    song (the video's own sound) and these."""
     capo, shift = fretting.capo, fretting.tuning_shift
     data = {
-        "title": title, "artist": artist, "video": video, "compare": compare or "",
+        "title": title, "artist": artist, "video": video, "compare": compare or "", "earshot": earshot or "",
         "offset": round(video_offset, 3),   # seconds the video's sound runs late
         "capo": capo,
         "capoText": f"{_ordinal(capo)} fret" if capo else "None",
@@ -130,6 +133,7 @@ TEMPLATE = r"""<!doctype html>
   #sheet .bar:hover { fill: rgba(0, 0, 0, .04); }
   #sheet .bar.now { fill: rgba(240, 166, 64, .22); }
   label.follow { color: var(--muted); font-size: 13px; }
+  .hear { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .ears { display: inline-flex; gap: 12px; flex-wrap: wrap; color: var(--muted); font-size: 13px; }
   .ears label { display: inline-flex; align-items: center; gap: 6px; }
   .ears input { width: 100px; }
@@ -177,7 +181,8 @@ TEMPLATE = r"""<!doctype html>
   <button id="back">⟲ 5 s</button>
   <span class="speed-label">Speed</span>
   <button data-rate="0.5">50%</button><button data-rate="0.75">75%</button><button data-rate="1" class="on">100%</button>
-  <button id="compare" hidden title="Left ear: the isolated guitar. Right ear: Earshot. Best with headphones.">Compare</button>
+  <span id="hear" class="hear" hidden><span class="speed-label">Hear</span>
+    <button data-hear="song" class="on" title="The recording">Song</button><button data-hear="earshot" title="Only Earshot's notes, played back">Earshot only</button><button data-hear="compare" title="Left ear: the isolated guitar. Right ear: Earshot. Best with headphones.">Compare</button></span>
   <span id="ears" class="ears" hidden></span>
   <span class="play-only"><span class="speed-label">Zoom</span> <button id="zoomOut">−</button> <button id="zoomIn">+</button></span>
   <span class="sheet-only"><label class="follow"><input type="checkbox" id="follow" checked> Follow along</label>
@@ -375,7 +380,10 @@ function drawTab(t) {
 // ---------- controls and loop ----------
 const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const playBtn = document.getElementById("play");
-playBtn.onclick = () => video.paused ? video.play() : video.pause();
+// the other track starts in the tap itself, as phones only let sound start from one
+playBtn.onclick = () => {
+  if (video.paused) { video.play(); if (hearing !== "song") alt.play().catch(() => {}); } else video.pause();
+};
 video.onplay = () => playBtn.textContent = "❚❚ Pause";
 video.onpause = () => playBtn.textContent = "▶ Play";
 document.getElementById("back").onclick = () => video.currentTime = Math.max(0, video.currentTime - 5);
@@ -597,36 +605,51 @@ function frame() {
 }
 requestAnimationFrame(frame);
 
-// ---------- compare by ear ----------
+// ---------- what to hear ----------
 __MIXER__
-// The video goes quiet and a stereo track plays in step with it: the isolated
-// guitar in the left ear, Earshot's version in the right.
-const cmp = new Audio();
-cmp.preload = "auto";
-const ears = earMixer(cmp, document.getElementById("ears"), "guitar", "Earshot");
-const cmpBtn = document.getElementById("compare");
-cmpBtn.hidden = !D.compare;
-let comparing = false, lastSync = 0;
-function syncCompare(force) {
-  if (!comparing) return;
+// "Song" plays the video's own sound. "Earshot only" and "Compare" quieten the
+// video and play another track in step with it: Earshot's notes alone, or the
+// isolated guitar in the left ear and Earshot's version in the right.
+const alt = new Audio();
+alt.preload = "auto";
+const ears = earMixer(alt, document.getElementById("ears"), "guitar", "Earshot");
+const TRACKS = { earshot: D.earshot, compare: D.compare };
+const hearBtns = [...document.querySelectorAll("[data-hear]")];
+for (const b of hearBtns) if (b.dataset.hear !== "song" && !TRACKS[b.dataset.hear]) b.hidden = true;
+document.getElementById("hear").hidden = hearBtns.filter(b => !b.hidden).length < 2;
+let hearing = "song", lastSync = 0;
+function syncAlt(force) {
+  if (hearing === "song") return;
   const want = Math.max(0, video.currentTime - D.offset);
-  if (force || Math.abs(cmp.currentTime - want) > 0.15) cmp.currentTime = want;
-  cmp.playbackRate = video.playbackRate;
-  if (video.paused && !cmp.paused) cmp.pause();
-  if (!video.paused && cmp.paused) cmp.play().catch(() => {});
+  if (force || Math.abs(alt.currentTime - want) > 0.15) alt.currentTime = want;
+  alt.playbackRate = video.playbackRate;
+  if (video.paused && !alt.paused) alt.pause();
+  if (!video.paused && alt.paused) alt.play().catch(() => {});
 }
-cmpBtn.onclick = () => {
-  comparing = !comparing;
-  if (comparing && !cmp.src) { ears.prepare(D.compare); cmp.src = D.compare; }
-  if (comparing) ears.on(); else ears.off();
-  video.muted = comparing;
-  cmpBtn.classList.toggle("on", comparing);
-  cmpBtn.textContent = comparing ? "🎧 L: guitar · R: Earshot" : "Compare";
-  if (comparing) syncCompare(true); else cmp.pause();
+function hear(mode) {
+  if (mode !== "song" && !TRACKS[mode]) mode = "song";
+  hearing = mode;
+  for (const b of hearBtns) b.classList.toggle("on", b.dataset.hear === mode);
+  if (mode === "song") { alt.pause(); ears.off(); video.muted = false; return; }
+  const url = TRACKS[mode];
+  if (alt.dataset.src !== url) {
+    alt.pause();
+    ears.prepare(url);
+    alt.src = url; alt.dataset.src = url;
+  }
+  if (mode === "compare") ears.on(); else ears.off();
+  video.muted = true;
+  const start = () => syncAlt(true);
+  if (alt.readyState >= 1) start(); else alt.addEventListener("loadedmetadata", start, { once: true });
+}
+for (const b of hearBtns) b.onclick = () => {
+  hear(b.dataset.hear);
+  try { localStorage.setItem("earshot-hear", hearing === "compare" ? "song" : hearing); } catch (e) {}
 };
-for (const ev of ["play", "pause", "seeked", "ratechange"]) video.addEventListener(ev, () => syncCompare(true));
+try { const h = localStorage.getItem("earshot-hear"); if (h === "earshot") hear(h); } catch (e) {}
+for (const ev of ["play", "pause", "seeked", "ratechange"]) video.addEventListener(ev, () => syncAlt(true));
 (function keepInStep() {
-  if (comparing && !video.paused && performance.now() - lastSync > 500) { lastSync = performance.now(); syncCompare(false); }
+  if (hearing !== "song" && !video.paused && performance.now() - lastSync > 500) { lastSync = performance.now(); syncAlt(false); }
   requestAnimationFrame(keepInStep);
 })();
 </script>
