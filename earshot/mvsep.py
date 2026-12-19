@@ -30,6 +30,7 @@ import httpx
 API = "https://mvsep.com/api"
 KEYS_FILE = Path.home() / ".keys" / "earshot-worker.json"
 PIANO = {"sep_type": "29", "add_opt1": "5"}     # MVSep Piano, BS Roformer SW model
+GUITAR = {"sep_type": "31", "add_opt1": "7"}    # MVSep Guitar, BS Roformer SW model
 TRANSKUN = {"sep_type": "113", "add_opt1": "0"}  # Transkun; the input is already piano only
 WAV_16BIT = "1"
 WAIT_LIMIT = 60 * 60                            # seconds before giving up on a job
@@ -101,23 +102,32 @@ def _named(files: list[dict], word: str, suffix: str = "") -> dict:
 
 def piano_track(wav: Path, out_dir: Path, token: str | None = None) -> Path | None:
     """MVSEP's piano track as out_dir/piano_mvsep.wav, or None (no key, or a failure)."""
-    out = out_dir / "piano_mvsep.wav"
+    return _track("piano", PIANO, wav, out_dir, token)
+
+
+def guitar_track(wav: Path, out_dir: Path, token: str | None = None) -> Path | None:
+    """MVSEP's guitar track as out_dir/guitar_mvsep.wav, or None (no key, or a failure)."""
+    return _track("guitar", GUITAR, wav, out_dir, token)
+
+
+def _track(name: str, params: dict, wav: Path, out_dir: Path, token: str | None) -> Path | None:
+    out = out_dir / f"{name}_mvsep.wav"
     if out.exists():
         return out
     token = token or api_token()
     if not token:
-        print("No MVSEP API key; using Demucs's piano track")
+        print(f"No MVSEP API key; using Demucs's {name} track")
         return None
     try:
-        files = _job(_mp3_copy(wav, out_dir / "mvsep_upload.mp3"), PIANO, token, "piano separation")
-        raw = _download(_named(files, "piano")["url"], out_dir / "piano_mvsep_download")
+        files = _job(_mp3_copy(wav, out_dir / "mvsep_upload.mp3"), params, token, f"{name} separation")
+        raw = _download(_named(files, name)["url"], out_dir / f"{name}_mvsep_download")
         # same sample rate and channels as the Demucs tracks, so everything lines up
         subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-i", str(raw),
                         "-ar", "44100", "-ac", "2", str(out)], check=True)
         raw.unlink(missing_ok=True)
         return out
     except Exception as e:  # any network or service problem: fall back to Demucs
-        print(f"MVSEP piano separation failed ({e}); using Demucs's piano track")
+        print(f"MVSEP {name} separation failed ({e}); using Demucs's {name} track")
         return None
 
 
