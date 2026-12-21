@@ -12,6 +12,7 @@ Steps:
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -80,14 +81,38 @@ def beat_accents(notes: list[Note], beats: np.ndarray) -> np.ndarray:
     return acc
 
 
+def tracker_meter(beats: np.ndarray, downbeats: np.ndarray | None,
+                  most: float = 0.5) -> int | None:
+    """2 if most of the beat tracker's own bars are two or four beats long (and
+    at least twice as many as are three or six), 3 the other way round, None
+    if its bars are too uneven to say. (Its bars can wander by a beat here and
+    there; Love Me's were 2 or 4 beats long 53% of the time, 3 or 6 19%.)"""
+    if downbeats is None or len(downbeats) < 8:
+        return None
+    per = Counter(np.diff(np.searchsorted(beats, downbeats)).tolist())
+    total = sum(per.values())
+    twos, threes = (per[2] + per[4]) / total, (per[3] + per[6]) / total
+    if twos >= most and twos >= 2 * threes:
+        return 2
+    if threes >= most and threes >= 2 * twos:
+        return 3
+    return None
+
+
 def choose_meter(notes: list[Note], beats: np.ndarray,
-                 chords: list[Chord] | None = None) -> tuple[int, int]:
+                 chords: list[Chord] | None = None,
+                 downbeats: np.ndarray | None = None) -> tuple[int, int]:
     """Return (beats per bar, index of the first downbeat).
 
     Loud low attacks show where the strong beats are, but in 4/4 beats 1 and 3
     often hit equally hard. Chords settle it: a chord that lasts a whole bar
     starts on beat 1, so the bar start that more of the chord time hangs from
-    wins between the two."""
+    wins between the two.
+
+    Whether bars are in twos or threes is taken from the beat tracker's bars
+    when they're steady: in slow arpeggiated piano the accents alone made
+    Yiruma's Love Me 6/4 (it's 4/4), while the tracker's bars were steadily
+    two beats long."""
     acc = beat_accents(notes, beats)
 
     def best_phase(per_bar):
@@ -103,7 +128,8 @@ def choose_meter(notes: list[Note], beats: np.ndarray,
     # 4/4 and 6/4. So twos are written as 4/4 (2/4 songs are rare and read
     # fine that way), and threes as 3/4 or 6/4, whichever fits better.
     two, three = best_phase(2), best_phase(3)
-    if three[0] > two[0]:
+    told = tracker_meter(beats, downbeats)
+    if (three[0] > two[0] if told is None else told == 3):
         six = best_phase(6)
         per_bar, phase = (6, six[1]) if six[0] > three[0] else (3, three[1])
     else:
@@ -408,12 +434,13 @@ def drop_empty_voices(score: stream.Score) -> None:
 
 def build_score(notes: list[Note], beats: np.ndarray, title: str,
                 pedals: list[Pedal] | None = None, bpm: float | None = None,
-                chords: list[Chord] | None = None
+                chords: list[Chord] | None = None, downbeats: np.ndarray | None = None
                 ) -> tuple[stream.Score, list[Placed], tuple[np.ndarray, int]]:
-    """Returns the score, the snapped notes, and (beat grid, first downbeat index)."""
+    """Returns the score, the snapped notes, and (beat grid, first downbeat index).
+    `downbeats`: the beat tracker's bar lines (seconds), to tell twos from threes."""
     notes = drop_ghost_notes(notes)
     beats = clean_beats(beats)
-    per_bar, first = choose_meter(notes, beats, chords)
+    per_bar, first = choose_meter(notes, beats, chords, downbeats)
     placed = place_notes(notes, beats, first)
     total = float(np.ceil(max(p.end for p in placed) / per_bar) * per_bar)
     right, left = split_hands(placed)

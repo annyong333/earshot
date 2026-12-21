@@ -60,13 +60,23 @@ def _job(upload: Path, params: dict, token: str, what: str) -> list[dict]:
     """Run one MVSEP job and return its finished files ({type, download, url})."""
     start = time.time()
     with httpx.Client(timeout=httpx.Timeout(300, connect=30)) as http:
-        with upload.open("rb") as f:
-            r = http.post(f"{API}/separation/create",
-                          data={"api_token": token, "output_format": WAV_16BIT, **params},
-                          files={"audiofile": (upload.name, f, "audio/mpeg")})
-        job = r.json()
-        if not job.get("success"):
-            raise RuntimeError(job.get("data", {}).get("message") or f"HTTP {r.status_code}")
+        # MVSEP takes one job at a time per account ("You already have
+        # unprocessed file in queue"), so if an earlier job (say, from a run
+        # that was stopped) is still going, wait for it rather than give up
+        while True:
+            with upload.open("rb") as f:
+                r = http.post(f"{API}/separation/create",
+                              data={"api_token": token, "output_format": WAV_16BIT, **params},
+                              files={"audiofile": (upload.name, f, "audio/mpeg")})
+            job = r.json()
+            if job.get("success"):
+                break
+            why = ((job.get("data") or {}).get("message")
+                   or "; ".join(job.get("errors") or []) or f"HTTP {r.status_code}")
+            if "unprocessed file in queue" not in why or time.time() - start > WAIT_LIMIT:
+                raise RuntimeError(why)
+            print(f"MVSEP {what}: waiting for an earlier job to finish")
+            time.sleep(60)
         job_hash = job["data"]["hash"]
         print(f"MVSEP {what}: job started")
         status, data = "waiting", {}

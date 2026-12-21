@@ -10,7 +10,7 @@ import numpy as np
 from earshot.audio import media_offset, midi_to_wav_array, side_by_side, to_mp3
 from earshot.cleanup import (drop_faint_notes, drop_overtones, keep_real_attacks, merge_false_repeats,
                              playback_velocity)
-from earshot.beats import lock_to_attacks, steady_beats, track_beats
+from earshot.beats import lock_to_attacks, split_slow_beats, steady_beats, track_beats
 from earshot.chords import detect_chords, tidy_chords
 from earshot.download import fetch_audio, fetch_video
 from earshot.fretting import best_fretting, fret_song, mark_legato
@@ -239,6 +239,7 @@ class PianoSteps:
     pedals: list
     beats: np.ndarray          # one time per beat, lined up with the piano
     chords: list
+    downbeats: np.ndarray | None = None   # the beat tracker's bar lines
 
 
 def piano_steps(wav: Path, song_dir: Path, online: bool = True) -> PianoSteps:
@@ -278,20 +279,21 @@ def piano_steps(wav: Path, song_dir: Path, online: bool = True) -> PianoSteps:
 
     beats_file = song_dir / "beats.json"
     if beats_file.exists():
-        beats = np.asarray(json.loads(beats_file.read_text())["beats"])
+        saved = json.loads(beats_file.read_text())
+        beats, downbeats = np.asarray(saved["beats"]), np.asarray(saved["downbeats"])
     else:
         beats, downbeats = track_beats(wav)
         beats_file.write_text(json.dumps({"beats": beats.tolist(),
                                           "downbeats": downbeats.tolist()}))
 
-    beats = steady_beats(beats, stem)
+    beats = steady_beats(split_slow_beats(beats), stem)
     # line the beats up with the piano itself, not the whole band
     attacks = np.unique(np.round([n.start for n in notes], 2))
     beats = lock_to_attacks(beats, attacks[np.r_[True, np.diff(attacks) > 0.04]])
     bass = song_dir / "bass.wav"
     chords = tidy_chords(detect_chords(notes, beats, bass if bass.exists() else None),
                          float(np.median(np.diff(beats))))
-    return PianoSteps(stem, note, notes, pedals, beats, chords)
+    return PianoSteps(stem, note, notes, pedals, beats, chords, downbeats)
 
 
 def piano_score(source: str, title: str | None = None) -> Path:
@@ -311,7 +313,8 @@ def piano_score(source: str, title: str | None = None) -> Path:
     (song_dir / "piano_checks.json").write_text(json.dumps(problems))   # the worker shows these
     for p in problems:
         print(f"CHECK: {p}")
-    score, placed, grid = build_score(notes, beats, title, pedals, chords=chords)
+    score, placed, grid = build_score(notes, beats, title, pedals, chords=chords,
+                                      downbeats=steps.downbeats)
     xml = Path(score.write("musicxml", fp=str(song_dir / "piano.musicxml")))
     # MIDI and MP3 play the written notes, but timed to the real performance's
     # beats, so they line up with the original recording; notes that are soft
