@@ -179,7 +179,13 @@ def guitar_lesson(source: str, title: str | None = None, artist: str = "",
     # chord's arpeggio), but bar lines always come from the beat tracker: a
     # pattern can start mid-bar or span two bars (Fast Car's starts about a
     # beat after the bar line), and its passes as bars missed nearly every
-    # bar line in the tab
+    # bar line in the tab.
+    # Tried and dropped (December 2026): forcing steady bars (every 3 or 4
+    # beats, the meter judged from how the notes repeat). The bars came out
+    # regular, but in Trailways (3/4) they start a beat away from the tab's:
+    # the tracker hears the bar starting on the tab's beat 2, and is sure of
+    # it. Shifting by two beats would match that tab, but nothing heard
+    # (harmony changes, bass changes) picked the right shift on every song.
     steps = np.array(riff.starts) if riff else beats
     chords = tidy_chords(detect_chords(notes, steps, song_dir / "bass.wav"),
                          float(np.median(np.diff(steps))))
