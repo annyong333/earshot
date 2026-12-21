@@ -373,6 +373,12 @@ def song_guide(wav: Path, song_dir: Path, title: str, notes: list[Note], chords:
         original = original_sheet(song_dir, song_video=video_id, link=sheet)
     except Exception as e:   # a bonus on a bonus: the guide still comes without it
         print(f"No original sheet music ({type(e).__name__}: {e})")
+    if sheet and not original:   # a link given on purpose: say so on the song (the worker shows these)
+        checks = song_dir / "piano_checks.json"
+        found = json.loads(checks.read_text()) if checks.exists() else []
+        checks.write_text(json.dumps(found + [
+            "Couldn't read the sheet music link (it needs to be a PDF file or a YouTube video "
+            "that shows the sheet music), so the guide doesn't include it"]))
     out = build_guide(analysis, song_dir, title, "song.mp3", text, sheet=original)
     print(f"Wrote {out}")
     return out
