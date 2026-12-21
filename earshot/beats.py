@@ -30,6 +30,21 @@ if __name__ == "__main__":
     print("first downbeats:", np.round(downs[:6], 2))
 
 
+SLOWEST_BPM = 50   # a "beat" slower than this is really two beats
+
+
+def split_slow_beats(beats: np.ndarray, slowest: float = SLOWEST_BPM) -> np.ndarray:
+    """In a slow, rubato solo piano piece the tracker can count every other
+    beat (Yiruma's Love Me: 39 BPM against the published sheet's 70), so the
+    sheet music came out in half notes with each bar holding two real bars.
+    Real songs are almost never written that slow, so put a beat halfway
+    between each pair (later steps line the new beats up with the notes)."""
+    if len(beats) < 2 or 60 / float(np.median(np.diff(beats))) >= slowest:
+        return beats
+    mids = (beats[:-1] + beats[1:]) / 2
+    return np.sort(np.concatenate([beats, mids]))
+
+
 def steady_beats(beats: np.ndarray, stem_wav: Path, tightness: float = 400) -> np.ndarray:
     """Re-pick beats so the tempo can only drift gradually.
 
