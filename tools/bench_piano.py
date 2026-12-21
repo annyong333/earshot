@@ -62,7 +62,13 @@ SONGS = [
     ("River Flows In You", "92IlKBhKbWM", "Yiruma/Yiruma - River Flows In You.ove"),
     ("Kiss The Rain", "I0et_hDtfxY", "Yiruma/Yiruma - Kiss The Rain.ove"),
     ("Love Me", "9h0DSR-_NWA", "Yiruma/Yiruma - Love Me.ove"),
+    # Vkgoeswild's rock covers: solo piano, the sheets are her own arrangements
+    ("Bohemian Rhapsody", "rptV6K7nqu0", "Vika Yermalova (Vkgoeswild)/Bohemian Raphsody.pdf"),
+    ("Comfortably Numb", "sq1TTCi9RVA", "Vika Yermalova (Vkgoeswild)/Comfortably Numb.pdf"),
+    ("Echoes", "FI0fyOaD94Y", "Vika Yermalova (Vkgoeswild)/Echoes.pdf"),
 ]
+# Kiss The Rain's recording only matches ~60% of its sheet even before Earshot
+# (likely a different performance); read its scores with that in mind.
 
 
 # ---- the answer key ----------------------------------------------------------
@@ -237,7 +243,8 @@ def score_song(name: str, vid: str, sheet: str) -> dict | None:
 
     raw = notes_from_transkun(raw_midi)   # (just reads the MIDI file's notes)
     to_time = align(ref, steps.notes)
-    out = {"song": name, "detector": "Transkun" if raw_midi == tk else "Earshot's own"}
+    out = {"song": name, "detector": "Transkun" if raw_midi == tk else "Earshot's own",
+           "read_from_pdf": sheet.lower().endswith(".pdf")}
     for label, played, tol in (("heard", raw, 0.1), ("kept", steps.notes, 0.1),
                                ("written", written, 0.15)):
         pairs = match(ref.notes, played, to_time, tol)
@@ -281,6 +288,9 @@ def report(r: dict) -> None:
           + (f" (most common: {shift:g} beats off, {pct(share)})" if shift else ""))
     print(f"  meter    Earshot {meter}, sheet {ref_meter} (= {bar_beats:g} Earshot beats a bar)")
     print(f"  key      Earshot {r['key'][0]:+d} sharps, sheet {r['key'][1]:+d}")
+    if r["read_from_pdf"]:
+        print("  (sheet read from a PDF: its note lengths are often misread, so trust\n"
+              "   notes and hands more than rhythm and bars)")
 
 
 def main(names: list[str]) -> None:
