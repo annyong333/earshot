@@ -927,13 +927,12 @@ def plain_explanation(a: dict) -> dict:
 # ---------- the page ----------
 
 def build_guide(analysis: dict, out_dir: Path, title: str, song_audio: str,
-                explanation: dict | None = None) -> Path:
+                explanation: dict | None = None, sheet: dict | None = None) -> Path:
     """Write guide.html plus its practice recordings (guide_simple.mp3 and
     guide_fancier.mp3) into out_dir. `song_audio` is the file name of the full
-    song next to it (for jumping to a section)."""
-    import html as html_lib
-    import json
-
+    song next to it (for jumping to a section). `sheet` is the original sheet
+    music from earshot.source_sheet.original_sheet; its pages go inside the
+    page itself, so the guide stays one file that works offline."""
     from earshot.audio import midi_to_wav_array, to_mp3
 
     a = analysis
@@ -949,6 +948,19 @@ def build_guide(analysis: dict, out_dir: Path, title: str, song_audio: str,
     if named:
         a = dict(a, sections=named)
     data = {"title": title, "analysis": a, "text": text, "song": song_audio}
+    if sheet and sheet.get("pages"):
+        from earshot.source_sheet import data_uris
+        data["sheet"] = {"from": sheet["from"], "link": sheet["link"], "pages": data_uris(out_dir, sheet)}
+    return write_guide_page(data, out_dir)
+
+
+def write_guide_page(data: dict, out_dir: Path) -> Path:
+    """guide.html from its data (also used to refresh a published guide's page
+    without remaking the lesson: see tools/add_sheet.py)."""
+    import html as html_lib
+    import json
+
+    title = data["title"]
     page = GUIDE_PAGE.replace("__TITLE__", html_lib.escape(title)).replace(
         "__DATA__", json.dumps(data, separators=(",", ":")).replace("</", "<\\/"))
     out = out_dir / "guide.html"
@@ -982,6 +994,9 @@ GUIDE_PAGE = r"""<!doctype html>
   .chip { background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 3px 12px; font-size: 14px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin: 0 0 14px; }
   .muted { color: var(--muted); font-size: 14px; }
+  a.chip { color: inherit; text-decoration: none; }
+  .sheet img { display: block; width: 100%; height: auto; margin-top: 10px; background: #fff;
+               border: 1px solid var(--line); border-radius: 8px; }
   .level { position: sticky; top: 0; z-index: 5; display: flex; gap: 6px; padding: 8px 0; background: var(--bg); }
   .level button { flex: 1; font: inherit; padding: 8px; border-radius: 10px; border: 1px solid var(--line);
                   background: var(--card); cursor: pointer; }
@@ -1097,6 +1112,11 @@ GUIDE_PAGE = r"""<!doctype html>
   <section class="card"><h2>Left hand</h2><p id="lh"></p></section>
   <section class="card" id="flourishCard"><h2>Flourishes</h2><ul id="flourishes"></ul></section>
   <section class="card"><h2>How to practise</h2><ol id="practice"></ol></section>
+  <section class="card sheet" id="sheetCard" hidden>
+    <h2>The original sheet music</h2>
+    <p class="muted" id="sheetFrom"></p>
+    <div id="sheetPages"></div>
+  </section>
   <section class="card"><h2>Every chord in the song</h2><p class="muted">Most-used first.</p><div class="allch" id="allch"></div></section>
   <p class="muted">Made automatically from the recording, so treat it as a starting point: trust your ears where they disagree.</p>
 </main>
@@ -1116,6 +1136,22 @@ for (const f of [`Key: ${A.key.tonic} ${A.key.mode}`, `${A.beats_per_bar}/4`, `A
   const s = document.createElement("span"); s.className = "chip"; s.textContent = f; $("facts").append(s);
 }
 $("overview").textContent = T.overview || "";
+if (D.sheet && D.sheet.pages && D.sheet.pages.length) {
+  $("sheetCard").hidden = false;
+  const src = document.createElement("a");
+  src.href = D.sheet.link; src.target = "_blank"; src.rel = "noopener";
+  src.textContent = { pdf: "a PDF", video: "a tutorial video", "song video": "this song's video" }[D.sheet.from] || "its source";
+  $("sheetFrom").append("Written out by an arranger, from ", src,
+    ". It's their arrangement, so it can differ from the recording and from Earshot's piano lesson.");
+  D.sheet.pages.forEach((page, i) => {
+    const img = document.createElement("img");
+    img.src = page; img.alt = `Sheet music, page ${i + 1}`; img.loading = "lazy";
+    $("sheetPages").append(img);
+  });
+  const jump = document.createElement("a");
+  jump.className = "chip"; jump.href = "#sheetCard"; jump.textContent = "Original sheet music ↓";
+  $("facts").append(jump);
+}
 $("progression").textContent = T.progression || "";
 
 const ALL = A.voicings.flatMap(v => [...v.simple.left, ...v.simple.right, ...v.fancier.left, ...v.fancier.right]);

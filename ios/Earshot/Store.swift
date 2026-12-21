@@ -28,6 +28,15 @@ final class Store: ObservableObject {
         (try? FileManager.default.contentsOfDirectory(atPath: folder(for: id).path))?.sorted() ?? []
     }
 
+    /// The cloud has newer files than the ones saved on this phone.
+    func isOutdated(_ song: API.Song) -> Bool {
+        guard let updated = song.updatedAt else { return false }
+        let saved = try? String(contentsOf: Store.folder(for: song.id).appendingPathComponent(Store.versionFile), encoding: .utf8)
+        return saved != String(updated)
+    }
+
+    static let versionFile = "updated.txt"
+
     func isSaved(_ song: API.Song) -> Bool {
         song.parts.allSatisfy { part in
             FileManager.default.fileExists(atPath: Store.folder(for: song.id).appendingPathComponent("\(part).html").path)
@@ -63,6 +72,11 @@ final class Store: ObservableObject {
             for song in songs where song.status == "done" && !isSaved(song) && song.downloaded != true {
                 await download(song)
             }
+            // a lesson refreshed on the PC (say, a guide that gained its original
+            // sheet music) replaces the copy saved here
+            for song in songs where song.status == "done" && isSaved(song) && isOutdated(song) {
+                await download(song)
+            }
         } catch {
             message = error.localizedDescription
         }
@@ -82,9 +96,9 @@ final class Store: ObservableObject {
 
     func stopPolling() { pollTask?.cancel() }
 
-    func add(url: String, parts: [String]) async -> Bool {
+    func add(url: String, parts: [String], sheet: String = "") async -> Bool {
         do {
-            let song = try await API.add(url: url, parts: parts)
+            let song = try await API.add(url: url, parts: parts, sheet: sheet)
             songs.insert(song, at: 0)
             remember()
             startPolling()
@@ -110,6 +124,9 @@ final class Store: ObservableObject {
                     throw API.Failure(message: "Couldn't download \(file.name).")
                 }
                 try FileManager.default.moveItem(at: temp, to: partial.appendingPathComponent(file.name))
+            }
+            if let updated = song.updatedAt {   // which version this is (see isOutdated)
+                try String(updated).write(to: partial.appendingPathComponent(Store.versionFile), atomically: true, encoding: .utf8)
             }
             try? FileManager.default.removeItem(at: folder)
             try FileManager.default.moveItem(at: partial, to: folder)

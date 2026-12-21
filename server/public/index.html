@@ -99,6 +99,10 @@
       <button type="submit" id="go">Search</button>
     </div>
     <div id="picked"></div>
+    <div class="row" id="sheet-row" style="margin-top:8px">
+      <input id="sheet" type="url" class="grow" autocomplete="off"
+             placeholder="Sheet music link, if you have one (a PDF, or a video that shows it)">
+    </div>
     <div class="row" style="margin-top:8px">
       <button type="button" class="toggle" data-part="guitar" aria-pressed="false">Guitar</button>
       <button type="button" class="toggle" data-part="piano" aria-pressed="true">Piano</button>
@@ -191,6 +195,7 @@
     const linkTyped = isLink($("q").value);
     $("go").textContent = linkTyped ? "Use link" : "Search";
     $("make").disabled = !(picked && parts().length);
+    $("sheet-row").hidden = !parts().includes("piano");   // it goes in the piano Song Guide
   }
   for (const b of document.querySelectorAll(".toggle")) b.addEventListener("click", () => {
     b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") === "true" ? "false" : "true");
@@ -244,8 +249,9 @@
     $("make").disabled = true;
     showError($("add-error"), "");
     try {
-      await post("songs", { url: picked.url, parts: parts() });
-      $("q").value = ""; pick(null);
+      const sheet = parts().includes("piano") ? $("sheet").value.trim() : "";
+      await post("songs", { url: picked.url, parts: parts(), ...(sheet ? { sheet } : {}) });
+      $("q").value = ""; $("sheet").value = ""; pick(null);
       await refresh();
     } catch (err) {
       if (err instanceof Unauthorized) return signedOut("Please sign in again.");

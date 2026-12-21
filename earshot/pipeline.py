@@ -296,11 +296,16 @@ def piano_steps(wav: Path, song_dir: Path, online: bool = True) -> PianoSteps:
     return PianoSteps(stem, note, notes, pedals, beats, chords, downbeats)
 
 
-def piano_score(source: str, title: str | None = None) -> Path:
-    """`source` is a YouTube link, a yt-dlp search, or a local audio file."""
+def piano_score(source: str, title: str | None = None, sheet: str | None = None) -> Path:
+    """`source` is a YouTube link, a yt-dlp search, or a local audio file.
+    `sheet` is a link to the song's original sheet music for the guide: a PDF,
+    or a tutorial video that shows it (without one, the song's own video is
+    checked for sheet music or tab on screen)."""
     wav = Path(source) if Path(source).exists() else None
+    video_id = None
     if wav is None:
         wav = fetch_audio(source, WORK)
+        video_id = wav.stem
     song_dir = WORK / wav.stem
     title = title or wav.stem
 
@@ -332,17 +337,20 @@ def piano_score(source: str, title: str | None = None) -> Path:
     print(f"Wrote {xml}, {midi}, piano.mp3 and {html}")
     per_bar = score.parts[0].recurse().getElementsByClass("TimeSignature")[0].numerator
     try:
-        song_guide(wav, song_dir, title, notes, chords, placed, grid, per_bar)
+        song_guide(wav, song_dir, title, notes, chords, placed, grid, per_bar,
+                   video_id=video_id, sheet=sheet)
     except Exception as e:   # the guide is a bonus: never lose the lesson over it
         print(f"No song guide ({type(e).__name__}: {e})")
     return html
 
 
 def song_guide(wav: Path, song_dir: Path, title: str, notes: list[Note], chords: list,
-               placed: list, grid: tuple, per_bar: int) -> Path:
+               placed: list, grid: tuple, per_bar: int, video_id: str | None = None,
+               sheet: str | None = None) -> Path:
     """The Song Guide (guide.html): key, main progression, song map, left hand,
     flourishes and practice recordings, explained by Claude when the Claude
-    Code command line tool is on this PC (see earshot/guide.py)."""
+    Code command line tool is on this PC (see earshot/guide.py), plus the
+    original sheet music when there is some (see earshot/source_sheet.py)."""
     from earshot.guide import analyze, build_guide, write_explanation
     from earshot.notation import detect_key
 
@@ -359,7 +367,19 @@ def song_guide(wav: Path, song_dir: Path, title: str, notes: list[Note], chords:
         print("Claude didn't write the guide's explanation; using the plain one")
     if not (song_dir / "song.mp3").exists():
         to_mp3(wav, song_dir / "song.mp3")     # the guide's song player
-    out = build_guide(analysis, song_dir, title, "song.mp3", text)
+    original = None
+    try:
+        from earshot.source_sheet import original_sheet
+        original = original_sheet(song_dir, song_video=video_id, link=sheet)
+    except Exception as e:   # a bonus on a bonus: the guide still comes without it
+        print(f"No original sheet music ({type(e).__name__}: {e})")
+    if sheet and not original:   # a link given on purpose: say so on the song (the worker shows these)
+        checks = song_dir / "piano_checks.json"
+        found = json.loads(checks.read_text()) if checks.exists() else []
+        checks.write_text(json.dumps(found + [
+            "Couldn't read the sheet music link (it needs to be a PDF file or a YouTube video "
+            "that shows the sheet music), so the guide doesn't include it"]))
+    out = build_guide(analysis, song_dir, title, "song.mp3", text, sheet=original)
     print(f"Wrote {out}")
     return out
 
@@ -369,8 +389,13 @@ if __name__ == "__main__":
 
     # usage: python -m earshot.pipeline [piano|guitar] <link or wav> [title] [artist]
     #        [--style auto|open|lead]   (guitar only)
+    #        [--sheet <PDF or video link>]   (piano only: the original sheet music)
     args = sys.argv[1:]
-    style = "auto"
+    style, sheet = "auto", None
+    if "--sheet" in args:
+        i = args.index("--sheet")
+        sheet = args[i + 1]
+        del args[i:i + 2]
     if "--style" in args:
         i = args.index("--style")
         style = args[i + 1]
@@ -382,4 +407,4 @@ if __name__ == "__main__":
     if kind == "guitar":
         guitar_lesson(src, *rest, style=style)
     else:
-        piano_score(src, *rest[:1])
+        piano_score(src, *rest[:1], sheet=sheet)

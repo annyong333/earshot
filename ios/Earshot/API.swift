@@ -18,6 +18,7 @@ enum API {
         var queuedAt: Double
         var doneAt: Double?
         var downloaded: Bool?
+        var updatedAt: Double?      // set when a finished lesson's files are refreshed (tools/add_sheet.py)
 
         var displayTitle: String { title ?? "YouTube \(videoId)" }
     }
@@ -78,8 +79,12 @@ enum API {
         try JSONDecoder().decode(SongList.self, from: try await request("songs"))
     }
 
-    static func add(url: String, parts: [String]) async throws -> Song {
-        try JSONDecoder().decode(Song.self, from: try await request("songs", method: "POST", body: ["url": url, "parts": parts]))
+    /// `sheet`: a link to the song's original sheet music (a PDF, or a video
+    /// that shows it) for the piano Song Guide.
+    static func add(url: String, parts: [String], sheet: String = "") async throws -> Song {
+        var body: [String: Any] = ["url": url, "parts": parts]
+        if !sheet.isEmpty { body["sheet"] = sheet }
+        return try JSONDecoder().decode(Song.self, from: try await request("songs", method: "POST", body: body))
     }
 
     static func search(_ words: String) async throws -> [SearchResult] {

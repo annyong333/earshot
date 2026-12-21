@@ -119,6 +119,8 @@ def run_pipeline(kind: str, song: dict) -> None:
     args = [str(python), "-m", "earshot.pipeline", kind, song["url"], song["title"]]
     if kind == "guitar":
         args.append(song["artist"] or "")
+    if kind == "piano" and song.get("sheetUrl"):
+        args += ["--sheet", song["sheetUrl"]]   # the original sheet music, for the guide
     logfile = WORK / f"worker-{song['id']}-{kind}.log"
     with open(logfile, "w", encoding="utf-8") as out:
         p = subprocess.run(args, cwd=REPO, stdout=out, stderr=subprocess.STDOUT,
