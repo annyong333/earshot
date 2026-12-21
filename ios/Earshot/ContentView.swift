@@ -73,6 +73,7 @@ struct AddSong: View {
     @State private var searching: String?              // words being searched (shows the results)
     @State private var guitar = true
     @State private var piano = true
+    @State private var sheet = ""                      // the original sheet music, if there's a link
     @State private var sending = false
 
     private var words: String { link.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -109,6 +110,13 @@ struct AddSong: View {
                     }
                 }
             }
+            if piano {
+                TextField("Sheet music link, if you have one", text: $sheet)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .font(.callout)
+            }
             HStack {
                 Toggle("Guitar", isOn: $guitar).toggleStyle(.button)
                 Toggle("Piano", isOn: $piano).toggleStyle(.button)
@@ -118,7 +126,8 @@ struct AddSong: View {
                     sending = true
                     Task {
                         let parts = (guitar ? ["guitar"] : []) + (piano ? ["piano"] : [])
-                        if await store.add(url: url, parts: parts) { link = ""; picked = nil }
+                        let sheetLink = piano ? sheet.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                        if await store.add(url: url, parts: parts, sheet: sheetLink) { link = ""; picked = nil; sheet = "" }
                         sending = false
                     }
                 } label: {
